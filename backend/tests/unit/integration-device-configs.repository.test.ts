@@ -42,13 +42,14 @@ describe('integrationDeviceConfigsRepository', () => {
         stationId: 'S0001',
         systemType: 'CEMS',
         pointType: 'STACK',
+        pointName: 'Point fixture',
         monitoringPointKind: 'Stationary',
         measurementInstruments: null,
       });
     },
   );
 
-  it('loads the three measurement-point source fields for an integration response', async () => {
+  it('loads the measurement-point source fields for an integration response', async () => {
     const { query, first } = connectedPointQuery({
       point_name: 'Mobile point',
       point_code: 'MOBILE-0001',
@@ -65,6 +66,7 @@ describe('integrationDeviceConfigsRepository', () => {
       stationId: 'MOBILE-0001',
       systemType: 'CEMS',
       pointType: 'OTHER',
+      pointName: 'Mobile point',
       monitoringPointKind: 'Mobile',
       measurementInstruments: null,
     });

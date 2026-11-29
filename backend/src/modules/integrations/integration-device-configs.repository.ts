@@ -72,6 +72,7 @@ export const integrationDeviceConfigsRepository = {
       stationId: row.point_code ?? row.point_name,
       systemType: row.system_type,
       pointType: row.point_type,
+      pointName: row.point_name,
       monitoringPointKind:
         typeof details?.monitoringPointKind === 'string' ? details.monitoringPointKind : null,
       measurementInstruments: parseJsonObject<MeasurementInstrumentsInput>(row.instruments_json),

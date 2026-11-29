@@ -16,6 +16,7 @@ export interface IntegrationConnectedPointDTO {
   stationId: string;
   systemType: ConnectionSystemType;
   pointType: MeasurementPointType;
+  pointName: string;
   monitoringPointKind: unknown;
   measurementInstruments: MeasurementInstrumentsInput | null;
 }
@@ -79,6 +80,7 @@ export interface IntegrationDeviceConfigsResponseDTO {
   measurementPointType: IntegrationMeasurementPointType;
   systemType: ConnectionSystemType;
   pointType: MeasurementPointType;
+  pointName: string;
   monitoringPointKind: IntegrationMonitoringPointKind | null;
   deviceConfigs: IntegrationDeviceConfigDTO[];
   parameterConfigs: IntegrationParameterConfigDTO[];

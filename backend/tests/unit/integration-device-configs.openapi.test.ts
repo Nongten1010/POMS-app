@@ -15,6 +15,9 @@ describe('integration device config request-status OpenAPI', () => {
     const response = await request(createApp()).get('/api/v1/openapi.json');
     expect(response.status).toBe(200);
     const schemas = response.body.components.schemas;
+    const point = schemas.IntegrationDeviceConfigsData;
+    expect(point.properties.pointName).toMatchObject({ type: 'string' });
+    expect(point.required).toContain('pointName');
     const device = schemas.IntegrationDeviceConfig;
     expect(device.properties.readFunction).toMatchObject({
       type: 'string',

@@ -55,6 +55,7 @@ X-API-Key: <DEVICE_CONFIG_API_KEY>
 | `data.measurementPointType` | `CEMS` \| `WPMS` \| `MOBILE` \| `STATION` \| `UNKNOWN` | No | ประเภทสรุปสำหรับ client; ใช้ field นี้เมื่อต้องเลือก flow ตามประเภทจุดตรวจวัด |
 | `data.systemType` | `CEMS` \| `WPMS` | No | ระบบหลักของจุดตรวจวัดจาก connected point หรือ request point ที่เลือก |
 | `data.pointType` | `STACK` \| `WASTEWATER` \| `OTHER` | No | ประเภททางกายภาพของจุดตรวจวัด |
+| `data.pointName` | string | No | ชื่อจุดติดตั้งจาก `point_name` ของจุดตรวจวัดที่เลือก |
 | `data.monitoringPointKind` | `CEMS` \| `WPMS` \| `MOBILE` \| `STATION` | Yes | ประเภทจุดที่ normalize เป็นตัวพิมพ์ใหญ่; เป็น `null` เมื่อข้อมูลต้นทางไม่มีหรือไม่อยู่ใน enum |
 | `data.deviceConfigs` | object[] | No | หนึ่งรายการต่อ device config ที่ต้นทางยังใช้ได้ |
 | `data.parameterConfigs` | object[] | No | หนึ่งรายการต่อ channel/parameter |
@@ -108,24 +109,28 @@ Migration `0144_track_device_config_request_source.ts` เพิ่ม `source_r
     "measurementPointType": "CEMS",
     "systemType": "CEMS",
     "pointType": "STACK",
+    "pointName": "ปล่อง A",
     "monitoringPointKind": "CEMS"
   },
   {
     "measurementPointType": "WPMS",
     "systemType": "WPMS",
     "pointType": "WASTEWATER",
+    "pointName": "จุดระบายน้ำทิ้ง A",
     "monitoringPointKind": "WPMS"
   },
   {
     "measurementPointType": "MOBILE",
     "systemType": "CEMS",
     "pointType": "OTHER",
+    "pointName": "จุดตรวจวัดเคลื่อนที่ A",
     "monitoringPointKind": "MOBILE"
   },
   {
     "measurementPointType": "STATION",
     "systemType": "WPMS",
     "pointType": "OTHER",
+    "pointName": "สถานีตรวจวัด A",
     "monitoringPointKind": "STATION"
   }
 ]
@@ -203,6 +208,7 @@ Migration `0144_track_device_config_request_source.ts` เพิ่ม `source_r
     "measurementPointType": "CEMS",
     "systemType": "CEMS",
     "pointType": "STACK",
+    "pointName": "ปล่อง A",
     "monitoringPointKind": "CEMS",
     "deviceConfigs": [
       {
@@ -280,7 +286,7 @@ Migration `0144_track_device_config_request_source.ts` เพิ่ม `source_r
 - เมื่อ annual code อยู่ใน path client ต้อง encode `/` เป็น `%2F`; backend รองรับกรณี reverse proxy decode slash ก่อนส่งต่อด้วย
 - API คืนจุดที่ยังใช้ได้จาก connected point หรือคำขอทุกสถานะยกเว้น `CANCELED`; ไม่พบจุดให้ตอบ `404`
 - `deviceConfigs` อ่านเฉพาะ config ที่ต้นทางยังใช้ได้ของ canonical station ID ตามกติกาการเลือก config ข้างต้น
-- `systemType`, `pointType` และ `monitoringPointKind` อ่านจาก connected point หรือ request point ที่เลือก และไม่ถูกเก็บซ้ำใน device config แต่ละรายการ
+- ระบบคืน `systemType`, `pointType`, `pointName` และ `monitoringPointKind` ที่ระดับ `data` โดยอ่านจากจุดตรวจวัดที่เลือกตามกติกาข้างต้น
 - `monitoringPointKind` normalize แบบไม่สนตัวพิมพ์ใหญ่-เล็กและช่องว่างหัวท้าย โดยคืนเฉพาะ `CEMS`, `WPMS`, `MOBILE`, `STATION` หรือ `null`
 - `measurementPointType` เป็น field สรุป; ระบบคืน `UNKNOWN` เมื่อข้อมูลขัดแย้งหรือไม่พอสำหรับจำแนกอย่างปลอดภัย
 - `Mobile` และ `Station` ต้องใช้ `pointType=OTHER` ร่วมกับ `monitoringPointKind`; ระบบไม่แยกสองประเภทนี้จาก `systemType` เพียงอย่างเดียว

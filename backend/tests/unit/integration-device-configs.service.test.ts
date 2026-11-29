@@ -28,6 +28,7 @@ describe('integrationDeviceConfigsService', () => {
       stationId: 'S0002',
       systemType: 'CEMS',
       pointType: 'STACK',
+      pointName: 'ปล่องตรวจวัด 2',
       monitoringPointKind: 'CEMS',
       measurementInstruments: {
         parameters: [
@@ -133,6 +134,7 @@ describe('integrationDeviceConfigsService', () => {
       measurementPointType: 'CEMS',
       systemType: 'CEMS',
       pointType: 'STACK',
+      pointName: 'ปล่องตรวจวัด 2',
       monitoringPointKind: 'CEMS',
       deviceConfigs: [
         {
@@ -430,6 +432,7 @@ describe('integrationDeviceConfigsService', () => {
       stationId: 'S0002',
       systemType: 'CEMS',
       pointType: 'STACK',
+      pointName: 'ปล่องตรวจวัด 2',
       monitoringPointKind: 'CEMS',
       measurementInstruments: {
         parameters: [
@@ -507,6 +510,7 @@ describe('integrationDeviceConfigsService', () => {
       stationId: 'S0002',
       systemType: 'CEMS',
       pointType: 'STACK',
+      pointName: 'ปล่องตรวจวัด 2',
       monitoringPointKind: 'CEMS',
       measurementInstruments: {
         parameters: [
@@ -621,6 +625,7 @@ describe('integrationDeviceConfigsService', () => {
       const connectedPoint = {
         stationId: 'S0002',
         ...source,
+        pointName: 'จุดตรวจวัด 2',
         measurementInstruments: null,
       };
       mockedRepository.findPointByStationId.mockResolvedValue(connectedPoint);
@@ -642,6 +647,7 @@ describe('integrationDeviceConfigsService', () => {
         stationId: 'S0002',
         systemType,
         pointType,
+        pointName: 'จุดตรวจวัด 2',
         monitoringPointKind: null,
         measurementInstruments: null,
       };
@@ -670,6 +676,7 @@ describe('integrationDeviceConfigsService', () => {
         stationId: 'S0002',
         systemType,
         pointType,
+        pointName: 'จุดตรวจวัด 2',
         monitoringPointKind,
         measurementInstruments: null,
       };

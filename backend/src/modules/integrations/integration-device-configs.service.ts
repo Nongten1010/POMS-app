@@ -51,6 +51,7 @@ interface IntegrationMeasurementPointMetadata {
   measurementPointType: IntegrationMeasurementPointType;
   systemType: IntegrationConnectedPointDTO['systemType'];
   pointType: IntegrationConnectedPointDTO['pointType'];
+  pointName: IntegrationConnectedPointDTO['pointName'];
   monitoringPointKind: IntegrationMonitoringPointKind | null;
 }
 
@@ -69,6 +70,7 @@ function toMeasurementPointMetadata(
       : deriveMeasurementPointType(point.systemType, point.pointType, normalizedKind),
     systemType: point.systemType,
     pointType: point.pointType,
+    pointName: point.pointName,
     monitoringPointKind: normalizedKind,
   };
 }

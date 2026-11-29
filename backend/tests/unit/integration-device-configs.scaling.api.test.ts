@@ -5,8 +5,16 @@ import { createDeviceConfigApiFixture } from '../helpers/device-config-api-fixtu
 import { signTestAccessToken } from '../helpers/live-authorization-fixture';
 
 const contexts = [
-  { path: '/api/v1/cems-wpms-requests/101/device-configs', stationId: 'S2001' },
-  { path: '/api/v1/connected-measurement-points/S2002/device-configs', stationId: 'S2002' },
+  {
+    path: '/api/v1/cems-wpms-requests/101/device-configs',
+    stationId: 'S2001',
+    pointName: 'ปล่องทดสอบ 1',
+  },
+  {
+    path: '/api/v1/connected-measurement-points/S2002/device-configs',
+    stationId: 'S2002',
+    pointName: 'ปล่องทดสอบ 2',
+  },
 ];
 const protocols = [
   {
@@ -55,7 +63,7 @@ describe('saved device settings exposed to the external Worker', () => {
 
   it.each(contexts)(
     'roundtrips all transport settings and scaling from $path',
-    async ({ path, stationId }) => {
+    async ({ path, stationId, pointName }) => {
       const app = createApp();
       for (const { protocol, settings, readFunction, comPort } of protocols) {
         const channel = {
@@ -88,6 +96,7 @@ describe('saved device settings exposed to the external Worker', () => {
             success: true,
             data: {
               stationId,
+              pointName,
               deviceConfigs: [
                 {
                   deviceCode: `${stationId}/01`,
@@ -112,6 +121,8 @@ describe('saved device settings exposed to the external Worker', () => {
             },
           },
         });
+        const keys = Object.keys(response.body.data);
+        expect(keys[keys.indexOf('pointType') + 1]).toBe('pointName');
         expect(response.headers['cache-control']).toBe('no-store');
       }
     },

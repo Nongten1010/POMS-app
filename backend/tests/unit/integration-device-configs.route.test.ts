@@ -24,6 +24,7 @@ describe('integration device configs route', () => {
       measurementPointType: 'MOBILE',
       systemType: 'CEMS',
       pointType: 'OTHER',
+      pointName: 'จุดตรวจวัดเคลื่อนที่ 2',
       monitoringPointKind: 'MOBILE',
       deviceConfigs: [
         {
@@ -102,6 +103,7 @@ describe('integration device configs route', () => {
         measurementPointType: 'MOBILE',
         systemType: 'CEMS',
         pointType: 'OTHER',
+        pointName: 'จุดตรวจวัดเคลื่อนที่ 2',
         monitoringPointKind: 'MOBILE',
         deviceConfigs: [
           {
@@ -201,6 +203,7 @@ describe('integration device configs route', () => {
 
     expect(response.status).toBe(200);
     expect(mockedIntegrationDeviceConfigsService.getByStationId).toHaveBeenCalledWith(stationId);
+    expect(response.body.data.pointName).toBe('จุดตรวจวัดเคลื่อนที่ 2');
   });
 
   it('rejects malformed point codes split into multiple path segments', async () => {

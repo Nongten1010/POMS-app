@@ -5036,6 +5036,7 @@ const componentSchemas: Record<string, OpenApiObject> = {
       'measurementPointType',
       'systemType',
       'pointType',
+      'pointName',
       'monitoringPointKind',
       'deviceConfigs',
       'parameterConfigs',
@@ -5049,6 +5050,12 @@ const componentSchemas: Record<string, OpenApiObject> = {
       },
       systemType: { type: 'string', enum: systemTypeValues },
       pointType: { type: 'string', enum: ['STACK', 'WASTEWATER', 'OTHER'] },
+      pointName: {
+        type: 'string',
+        description:
+          'ชื่อจุดติดตั้งจาก point_name ของ active connected point หรือจุดในคำขอที่เลือกเมื่อไม่มี active connected point ที่ใช้ได้',
+        example: 'ปล่อง A',
+      },
       monitoringPointKind: {
         type: 'string',
         enum: ['CEMS', 'WPMS', 'MOBILE', 'STATION'],
