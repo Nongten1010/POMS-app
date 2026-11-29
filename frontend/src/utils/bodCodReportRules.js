@@ -99,28 +99,33 @@ export function getBodCodActions(row = {}, { userType, roleCode, roleCodes = [],
   const edit = view && permission.edit === true
   const approve = view && permission.approve === true
   const status = getBodCodStatus(row)
+  const central = row.approvalTrack === 'CENTRAL'
+  const centralReadOnly = central && (roles.has('kwp_director') || status === 'WAITING_REVIEW')
   const serverAllows = (action) => !Array.isArray(row.allowedActions) || row.allowedActions.includes(action)
   // Lists may omit the step; an explicit null in detail means there is no active step.
   const atStep = (role) => row.currentStep === undefined || (row.currentStep?.roleCode === role
     && row.currentStep.status === 'PENDING' && row.currentStep.isCurrent === true)
   const hasRole = (allowed) => allowed.some((role) => roles.has(role))
-  const processStage = !isTerminalProcessRequest(row) && ((hasRole(['monitoring_kpm', 'monitoring_5_centers', 'admin'])
+  const legacyProcessStage = !isTerminalProcessRequest(row) && ((hasRole(['monitoring_kpm', 'monitoring_5_centers', 'admin'])
       && ['SUBMITTED', 'REVISED_PENDING_REVIEW'].includes(status) && atStep('INSPECTOR'))
     || (roles.has('kpm_director') && status === 'WAITING_REVIEW' && atStep('REVIEWER'))
     || (hasRole(['center_director', 'kwp_director']) && status === 'WAITING_APPROVAL' && atStep('APPROVER')))
-  const noticeStage = hasRole(['monitoring_kpm', 'monitoring_5_centers', 'admin']) && status === 'WAITING_RESULT_NOTICE' && atStep('RESULT_NOTICE')
+  const processStage = !centralReadOnly && (central
+    ? ((['SUBMITTED', 'REVISED_PENDING_REVIEW'].includes(status) && atStep('INSPECTOR'))
+      || (status === 'WAITING_APPROVAL' && roles.has('kpm_director') && atStep('APPROVER')))
+    : legacyProcessStage)
+  const noticeStage = !centralReadOnly && (central || hasRole(['monitoring_kpm', 'monitoring_5_centers', 'admin'])) && status === 'WAITING_RESULT_NOTICE' && atStep('RESULT_NOTICE')
   return {
     view,
-    create: edit && (operator || (officer && roles.has('admin'))),
-    edit: edit && operator && status === 'REVISION_REQUESTED',
-    cancel: edit && operator && Boolean(status) && !['APPROVED', 'CANCELLED'].includes(status) && serverAllows('CANCEL'),
+    create: !centralReadOnly && edit && (operator || (officer && roles.has('admin'))),
+    edit: !centralReadOnly && edit && operator && status === 'REVISION_REQUESTED',
+    cancel: !centralReadOnly && edit && operator && Boolean(status) && !['APPROVED', 'CANCELLED'].includes(status) && serverAllows('CANCEL'),
     process: approve && officer && processStage && (serverAllows('APPROVE') || serverAllows('REQUEST_REVISION') || serverAllows('REJECT')),
     approve: approve && officer && processStage && serverAllows('APPROVE'),
     requestRevision: approve && officer && processStage && serverAllows('REQUEST_REVISION'),
     reject: approve && officer && processStage && serverAllows('REJECT'),
     viewNotice: view && (status === 'APPROVED' || (operator && status === 'REJECTED') || (officer && ['WAITING_REVIEW', 'WAITING_APPROVAL'].includes(status))),
-    // Let regional inspectors submit notices for server-side authorization even if allowedActions omits APPROVE.
-    fillNotice: approve && officer && noticeStage && (roles.has('monitoring_5_centers') || serverAllows('APPROVE')),
+    fillNotice: approve && officer && noticeStage && ((!central && roles.has('monitoring_5_centers')) || serverAllows('APPROVE')),
   }
 }
 

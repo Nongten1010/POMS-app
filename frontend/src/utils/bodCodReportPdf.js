@@ -443,6 +443,23 @@ export function getBodCodResultNoticeSigners(report = {}) {
   }))
 }
 
+export function getBodCodNoticeSignatureLayout(report = {}) {
+  const central = isCentralRegionReportValue(report)
+  const steps = Array.isArray(report.steps) ? report.steps : []
+  const legacy = central && steps.some((step) => step.roleCode === 'REVIEWER' && step.status === 'APPROVED')
+  const position = (role, fallback) => {
+    const step = steps.find((item) => item.roleCode === role && item.status === 'APPROVED')
+      ?? steps.find((item) => item.roleCode === role && item.isCurrent === true)
+      ?? steps.find((item) => item.roleCode === role)
+    return String(step?.roleLabel ?? '').replace(/\s*\([^)]*\)\s*$/u, '').trim() || fallback
+  }
+  return {
+    legacy,
+    reviewerPosition: position('REVIEWER', 'ผอ.กฝม.'),
+    approverPosition: position('APPROVER', central ? (legacy ? 'ผอ.กวภ.' : 'ผอ.กฝม.') : 'ผอ.ศวภ.'),
+  }
+}
+
 function getResultNoticeValues(report = {}) {
   const resultNotice = report.resultNotice ?? {}
   const checkedParameters = Array.isArray(resultNotice.checkedParameters)
@@ -614,13 +631,14 @@ function drawResultNoticeBody(layout, report = {}) {
 
   const signatureTop = isCentral ? 330 : 258
   const signers = getBodCodResultNoticeSigners(report)
-  if (isCentral) {
+  const signatureLayout = getBodCodNoticeSignatureLayout(report)
+  if (signatureLayout.legacy) {
     drawResultNoticeSignature(layout, x + 72, signatureTop, 'ผู้ตรวจสอบ', signers.RESULT_NOTICE.name, notice.inspectorPosition, signers.RESULT_NOTICE.date)
-    drawResultNoticeSignature(layout, x + 300, signatureTop, 'ผู้ทบทวน', signers.REVIEWER.name, 'ผอ.กฝม.', signers.REVIEWER.date)
-    drawResultNoticeSignature(layout, x + 186, signatureTop - 102, 'ผู้อนุมัติ', signers.APPROVER.name, 'ผอ.กวภ.', signers.APPROVER.date)
+    drawResultNoticeSignature(layout, x + 300, signatureTop, 'ผู้ทบทวน', signers.REVIEWER.name, signatureLayout.reviewerPosition, signers.REVIEWER.date)
+    drawResultNoticeSignature(layout, x + 186, signatureTop - 102, 'ผู้อนุมัติ', signers.APPROVER.name, signatureLayout.approverPosition, signers.APPROVER.date)
   } else {
     drawResultNoticeSignature(layout, x + 72, signatureTop, 'ผู้ตรวจสอบ', signers.RESULT_NOTICE.name, notice.inspectorPosition, signers.RESULT_NOTICE.date)
-    drawResultNoticeSignature(layout, x + 300, signatureTop, 'ผู้อนุมัติ', signers.APPROVER.name, 'ผอ.ศวภ.', signers.APPROVER.date)
+    drawResultNoticeSignature(layout, x + 300, signatureTop, 'ผู้อนุมัติ', signers.APPROVER.name, signatureLayout.approverPosition, signers.APPROVER.date)
   }
 
   drawResultNoticeContact(layout, isCentral, x, right, 114)

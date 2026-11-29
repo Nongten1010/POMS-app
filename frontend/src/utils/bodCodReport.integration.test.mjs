@@ -385,12 +385,24 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
         }
       }
     })
+    await t.test('central signatures distinguish new approval from completed historical review', () => {
+      const modern = { approvalTrack: 'CENTRAL', steps: [{ roleCode: 'APPROVER', roleLabel: 'ผอ.กฝม. (อนุมัติ)', status: 'PENDING', isCurrent: true }] }
+      assert.equal(pdf.getBodCodNoticeSignatureLayout(modern).legacy, false)
+      assert.equal(pdf.getBodCodNoticeSignatureLayout(modern).approverPosition, 'ผอ.กฝม.')
+      const old = { approvalTrack: 'CENTRAL', steps: [
+        { roleCode: 'REVIEWER', status: 'APPROVED', roleLabel: 'ผอ.กฝม. (ทบทวน)' },
+        { roleCode: 'APPROVER', status: 'APPROVED', roleLabel: 'ผอ.กวภ. (อนุมัติ)' },
+      ] }
+      assert.equal(pdf.getBodCodNoticeSignatureLayout(old).legacy, true)
+      assert.equal(pdf.getBodCodNoticeSignatureLayout(old).approverPosition, 'ผอ.กวภ.')
+    })
     await t.test('both PDFs generate with local fonts, including central/regional notice', async () => {
       globalThis.fetch = async (url) => new Response(await readFile(new URL(`../assets/fonts/${String(url).includes('-Bold') ? 'THSarabunNew-Bold.ttf' : 'THSarabunNew.ttf'}`, import.meta.url)))
       const report = page.mapBodCodReportDetail(fixture)
       for (const [name, generator, data] of [
         ['report', pdf.createBodCodReportPdf, report],
         ['notice-central', pdf.createBodCodResultNoticePdf, { ...report, approvalTrack: 'CENTRAL', regionCode: 'CENTRAL' }],
+        ['notice-central-new', pdf.createBodCodResultNoticePdf, { ...report, approvalTrack: 'CENTRAL', steps: fixture.steps.filter((step) => step.roleCode !== 'REVIEWER').map((step) => step.roleCode === 'APPROVER' ? { ...step, roleLabel: 'ผอ.กฝม. (อนุมัติ)' } : step) }],
         ['notice-regional', pdf.createBodCodResultNoticePdf, { ...report, approvalTrack: 'REGIONAL', regionName: 'ภาคตะวันออกเฉียงเหนือ' }],
         ['notice-pending', pdf.createBodCodResultNoticePdf, { ...report, approvalTrack: 'REGIONAL', regionName: 'ภาคตะวันออกเฉียงเหนือ', steps: fixture.steps.map((step) => ({ ...step, status: 'PENDING', isCurrent: true })) }],
       ]) {
@@ -403,7 +415,7 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
         let bytes
         try { bytes = await generator(data) } finally { pdf.BodCodPdfLayout.prototype.drawText = originalDrawText }
         if (name.startsWith('notice-')) {
-          const expectedPosition = name === 'notice-central' ? 'เจ้าหน้าที่ กฝม.' : 'เจ้าหน้าที่ กฝม. ภาคตะวันออกเฉียงเหนือ'
+          const expectedPosition = name.startsWith('notice-central') ? 'เจ้าหน้าที่ กฝม.' : 'เจ้าหน้าที่ กฝม. ภาคตะวันออกเฉียงเหนือ'
           assert.ok(drawn.some((item) => item.value === expectedPosition))
           assert.ok(!drawn.some((item) => item.value === fixture.resultNotice.inspectorPosition))
           assert.ok(!drawn.some((item) => item.value === fixture.resultNotice.inspectorName))

@@ -44,7 +44,7 @@ import 'dayjs/locale/th'
 import OfficerStatisticsPanel from '../components/OfficerStatisticsPanel'
 import locationOptions from '../option/locationOptions.json'
 import { calculateBodCodErrorValue, formatBodCodStandardDeviation, getBodCodStandardDeviation } from '../utils/bodCodDeviationCriteria'
-import { createBodCodReportPdf, createBodCodResultNoticePdf, getBodCodInspectorPosition, getBodCodResultNoticeSigners } from '../utils/bodCodReportPdf'
+import { createBodCodReportPdf, createBodCodResultNoticePdf, getBodCodInspectorPosition, getBodCodResultNoticeSigners, getBodCodNoticeSignatureLayout } from '../utils/bodCodReportPdf'
 import { formatFactoryAddress } from '../utils/factoryAddress.mjs'
 import { countPendingBodCodReports, findPendingBodCodReport, getBodCodActions, getBodCodConflictAction, getBodCodIdentity, getBodCodParameters, getBodCodPeriod, getBodCodPeriodLabel, getBodCodSequenceLabel, getBodCodStatus, getBodCodSubmissionError, hasBodCodIdentityChanged } from '../utils/bodCodReportRules'
 import { bodCodDeviationReportsApiBaseUrl, cancelBodCodReport, readBodCodApiResponse } from '../utils/bodCodReportApi'
@@ -1477,6 +1477,7 @@ function NoticeBoldText({ children }) {
 function ResultNoticePaperDocument({ report }) {
   const isCentral = isCentralRegionReport(report)
   const signers = getBodCodResultNoticeSigners(report)
+  const signatureLayout = getBodCodNoticeSignatureLayout(report)
   const noticeForm = getResultNoticeFormValues(report)
   const checkedParameters = Array.isArray(report?.resultNotice?.checkedParameters)
     ? report.resultNotice.checkedParameters
@@ -1611,18 +1612,18 @@ function ResultNoticePaperDocument({ report }) {
 
         <Box sx={{ flex: 1 }} />
 
-        {isCentral ? (
+        {signatureLayout.legacy ? (
           <Stack spacing={4} sx={{ alignItems: 'center' }}>
             <Stack direction="row" spacing={10} sx={{ justifyContent: 'center' }}>
               {signatureBlock('ผู้ตรวจสอบ', 'RESULT_NOTICE')}
-              {signatureBlock('ผู้ทบทวน', 'REVIEWER', 'ผอ.กฝม.')}
+              {signatureBlock('ผู้ทบทวน', 'REVIEWER', signatureLayout.reviewerPosition)}
             </Stack>
-            {signatureBlock('ผู้อนุมัติ', 'APPROVER', 'ผอ.กวภ.')}
+            {signatureBlock('ผู้อนุมัติ', 'APPROVER', signatureLayout.approverPosition)}
           </Stack>
         ) : (
           <Stack direction="row" spacing={10} sx={{ justifyContent: 'center' }}>
             {signatureBlock('ผู้ตรวจสอบ', 'RESULT_NOTICE')}
-            {signatureBlock('ผู้อนุมัติ', 'APPROVER', 'ผอ.ศวภ.')}
+            {signatureBlock('ผู้อนุมัติ', 'APPROVER', signatureLayout.approverPosition)}
           </Stack>
         )}
 
@@ -2943,7 +2944,7 @@ function BodCodReportPage({ userType = '', accessToken = '', roleCode = '', role
       const latest = await fetchReportDetail(report)
       const actions = getBodCodActions(latest, actionContext)
       if (notice) {
-        setResultNoticeReport(latest)
+        if (error.details?.reason !== 'RESULT_NOTICE_REQUIRED') setResultNoticeReport(latest)
         setResultNoticeMode(actions.fillNotice ? 'edit' : 'view')
       } else {
         setPreviewReport(latest)
@@ -2992,7 +2993,9 @@ function BodCodReportPage({ userType = '', accessToken = '', roleCode = '', role
       await loadReportRows()
     } catch (error) {
       await refreshWorkflowConflict(error, report, true)
-      setResultNoticeSubmitError(error instanceof Error ? error.message : 'ส่งอนุมัติไม่สำเร็จ')
+      setResultNoticeSubmitError(error.details?.reason === 'RESULT_NOTICE_REQUIRED'
+        ? 'กรุณาบันทึกแบบแจ้งผลก่อนส่งอนุมัติ'
+        : error instanceof Error ? error.message : 'ส่งอนุมัติไม่สำเร็จ')
     } finally {
       setResultNoticeSubmitting(false)
     }
@@ -3118,7 +3121,7 @@ function BodCodReportPage({ userType = '', accessToken = '', roleCode = '', role
     setPreviewSubmitError('')
 
     try {
-      await submitWorkflowAction(report, 'APPROVE', 'ข้อมูลถูกต้อง ส่งต่อผู้อนุมัติ')
+      await submitWorkflowAction(report, 'APPROVE', report.currentStep?.roleCode === 'APPROVER' ? 'อนุมัติรายงาน' : 'ตรวจสอบข้อมูลถูกต้องแล้ว')
       setPreviewReport(null)
       setPreviewMode('view')
       await loadReportRows()
