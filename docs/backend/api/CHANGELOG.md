@@ -1,5 +1,14 @@
 # API Breaking Changes
 
+<a id="bod-cod-central-final-approval"></a>
+
+## 2026-11-29 — ผอ.กฝม. อนุมัติรายงาน BOD/COD ส่วนกลาง
+
+- **Affected canonical docs:** [โฟลวรายงาน BOD/COD](./menus/bod-cod-deviation-reports/README.md#สถานะและ-workflow), [สิทธิ์การพิจารณา](./menus/bod-cod-deviation-reports/README.md#สิทธิ์การพิจารณา), [Menu Badge](./shared/menu-badges/README.md#สถานะงานคำขอ)
+- **Impact:** เมื่อส่งแบบแจ้งผลของ `CENTRAL` ที่บันทึกแล้ว `POST /:id/workflow-actions` คืน `WAITING_APPROVAL` และขั้น `APPROVER` ของ ผอ.กฝม. ขั้นสุดท้ายใช้ `kpm_director` และทั้ง `view`/`approve` scopes ผู้มี role `kwp_director` อ่านรายงานส่วนกลางตาม `view` scope และการเขียนรายงานส่วนกลางต้องผ่านข้อกำหนด role แม้มี custom grant การส่งฉบับแก้ไขส่วนกลางต้องใช้ `provinceName` เดิม ค่า Badge งานอนุมัติอ่านตาม role สายงาน และ scope
+- **Migration:** ใช้ migration `0160_switch_bod_cod_central_final_approval.ts` พร้อม backend ใหม่ งานส่วนกลางค้างที่มีแบบแจ้งผลย้ายเข้าคิว ผอ.กฝม. งานที่ขาดแบบแจ้งผลกลับให้เจ้าหน้าที่บันทึก ประวัติการทบทวนที่เกิดขึ้นจริงและผลรายงานที่สิ้นสุดแล้วคงเดิม ประสาน Frontend ให้ใช้ `WAITING_APPROVAL`, `allowedActions`, `roleCode` และ `roleLabel` ที่อ่านจาก API และรองรับขั้นอนุมัติลำดับ 3 หรือ 4 ตรวจ `/api/v1/openapi.json` หลัง deploy ที่ได้รับอนุญาต
+- **Breaking change:** yes — เปลี่ยนสถานะถัดไปและผู้มีสิทธิ์ของงานส่วนกลาง ลูกค้าที่รอ `WAITING_REVIEW` หรือเปิดขั้นอนุมัติให้ ผอ.กวภ. ต้องปรับก่อนเปิดใช้
+
 <a id="connection-request-auto-cancel-pause"></a>
 
 ## 2026-11-20 — พักการยกเลิกอัตโนมัติเมื่อพ้นกำหนดเชื่อมต่อ

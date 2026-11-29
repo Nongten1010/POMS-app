@@ -178,13 +178,17 @@ describe('menu badge rules', () => {
     );
   });
 
-  it.each(['kpm_director', 'center_director', 'kwp_director'])(
-    'counts both Director statuses for %s in any role position',
-    async (role) => {
+  it.each([
+    ['kpm_director', 'CENTRAL'],
+    ['center_director', 'REGIONAL'],
+  ] as const)(
+    'checks the %s approval queue by track and uses view scope for a binary approve grant',
+    async (role, track) => {
       await menuBadgesService.get(actor('officer', ['diw_central', role]));
       expect(checks.bod_cod_errors).toHaveBeenCalledWith(
-        ['WAITING_REVIEW', 'WAITING_APPROVAL'],
-        expect.anything(),
+        ['WAITING_APPROVAL'],
+        expect.objectContaining({ scope: 'ALL', approveScope: 'ALL' }),
+        track,
       );
       expect(checks.kwp_forms).toHaveBeenCalledWith(
         ['SUBMITTED', 'UNDER_REVIEW'],
@@ -192,6 +196,14 @@ describe('menu badge rules', () => {
       );
     },
   );
+
+  it('does not check the BOD/COD approval queue for the KWP director', async () => {
+    const user = actor('officer', ['kwp_director']);
+    user.scopes['bod_cod_errors:approve'] = 'ALL';
+    expect((await menuBadgesService.get(user)).bod_cod_errors).toBe(false);
+    expect(checks.bod_cod_errors).not.toHaveBeenCalled();
+    expect(checks.kwp_forms).toHaveBeenCalledWith(['SUBMITTED', 'UNDER_REVIEW'], expect.anything());
+  });
 
   it.each([
     ['admin', 'kpm_director'],

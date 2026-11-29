@@ -65,6 +65,7 @@ import {
 
 type BodCodApprovalEventAction = BodCodWorkflowAction | 'RESUBMIT_REVISION' | 'CANCEL';
 type BodCodWorkflowNextStepRole = BodCodApprovalRoleCode | null;
+const CENTRAL_APPROVER_LABEL = 'ผอ.กฝม. (อนุมัติ)';
 
 interface FactoryTableRow {
   connected_point_id: number | string;
@@ -143,6 +144,7 @@ interface EditableReportRow extends ReportDetailRow {
   current_step_id: number | string | null;
   current_step_no: number | string | null;
   current_step_role_code: BodCodApprovalRoleCode | null;
+  current_step_role_label: string | null;
   current_step_status: BodCodApprovalStepStatus | null;
 }
 
@@ -244,8 +246,25 @@ export const bodCodDeviationReportsRepository = {
   async hasReportsInStatuses(
     statuses: readonly string[],
     access: BodCodDeviationAccess,
+    approvalTrack?: BodCodApprovalTrack,
   ): Promise<boolean> {
-    const row = await buildReportAccessQuery(access).whereIn('r.status', statuses).first('r.id');
+    if (approvalTrack && scopeValue(access.approveScope) == null) return false;
+    const reports = buildReportAccessQuery(
+      approvalTrack ? { ...access, viewScope: access.approveScope } : access,
+    ).whereIn('r.status', statuses);
+    if (approvalTrack) {
+      reports.where('r.approval_track', approvalTrack).whereExists(function () {
+        this.select('s.id')
+          .from('bod_cod_approval_steps as s')
+          .whereRaw('?? = ??', ['s.report_id', 'r.id'])
+          .where('s.role_code', 'APPROVER')
+          .where('s.status', 'PENDING')
+          .where('s.is_current', true)
+          .whereNull('s.deleted_at');
+        if (approvalTrack === 'CENTRAL') this.where('s.role_label', CENTRAL_APPROVER_LABEL);
+      });
+    }
+    const row = await reports.first('r.id');
     return Boolean(row);
   },
 
@@ -292,7 +311,6 @@ export const bodCodDeviationReportsRepository = {
     return db.transaction(async (trx) => {
       assertBodCodCreator(access);
       const point = await resolveSubmissionPoint(input, access, trx);
-      const reportSequenceNo = await reserveAnnualSequence(input, point, trx);
       const numberingContext = await resolveBodCodCreateNumberingContext(
         {
           ...input,
@@ -305,6 +323,8 @@ export const bodCodDeviationReportsRepository = {
         trx,
       );
       const approvalTrack = approvalTrackForProvince(numberingContext.provinceName);
+      assertCentralReportWriter(approvalTrack, access);
+      const reportSequenceNo = await reserveAnnualSequence(input, point, trx);
       const numbering = await reserveBodCodDeviationReportNumber(
         trx,
         numberingContext.regionCode,
@@ -439,7 +459,7 @@ export const bodCodDeviationReportsRepository = {
           factory_name: input.factoryName,
           business_activity: input.businessActivity ?? null,
           address: input.factoryAddress ?? null,
-          province_name: input.provinceName,
+          province_name: approvalTrack === 'CENTRAL' ? report.province_name : input.provinceName,
           wastewater_flow_m3_per_hour: input.wastewaterFlowM3PerHour ?? null,
           sampler_name: input.samplerName ?? null,
           officer_registration_no: input.officerRegistrationNo ?? null,
@@ -460,7 +480,7 @@ export const bodCodDeviationReportsRepository = {
 
       await softReplaceMeasurements(id, input, now, trx);
       await softReplaceAttachments(id, input, access.actorUserId, now, trx);
-      await resetApprovalStepsForResubmission(id, now, trx);
+      await resetApprovalStepsForResubmission(id, now, trx, approvalTrack);
       await insertApprovalEvent(
         id,
         'RESUBMIT_REVISION',
@@ -502,6 +522,7 @@ export const bodCodDeviationReportsRepository = {
       await lockBodCodReport(id, trx);
       const report = await buildEditableReportQuery(id, access, trx).first();
       if (!report) throw new NotFoundError('BOD/COD deviation report not found');
+      assertCentralReportWriter(report.approval_track, access);
       if (report.status === 'APPROVED' || report.status === 'CANCELLED') {
         throw new ConflictError('BOD/COD report cannot be cancelled', {
           currentStatus: report.status,
@@ -542,8 +563,16 @@ export const bodCodDeviationReportsRepository = {
       const currentStepId = toNumberOrNull(report.current_step_id);
       const nextStep =
         input.action === 'APPROVE'
-          ? await findNextApprovalStep(id, Number(report.current_step_no), trx)
+          ? await findNextApprovalStep(
+              id,
+              Number(report.current_step_no),
+              trx,
+              report.approval_track,
+            )
           : null;
+      if (input.action === 'APPROVE' && report.approval_track === 'CENTRAL') {
+        assertCentralNextStep(report, nextStep);
+      }
       const nextState = nextWorkflowState(
         input.action,
         nextStep?.role_code ?? null,
@@ -552,8 +581,7 @@ export const bodCodDeviationReportsRepository = {
       const note = workflowActionNote(input);
 
       if (nextState.resetToFirstStep) {
-        await buildResetApprovalStepsForResubmissionQuery(id, now, trx);
-        await buildRestartFirstApprovalStepForResubmissionQuery(id, now, trx);
+        await resetApprovalStepsForResubmission(id, now, trx, report.approval_track);
       } else if (
         input.action === 'REJECT' &&
         currentStepId !== null &&
@@ -571,6 +599,7 @@ export const bodCodDeviationReportsRepository = {
           access,
           now,
           trx,
+          report.approval_track === 'CENTRAL' && report.current_step_role_code === 'RESULT_NOTICE',
         );
       }
 
@@ -588,6 +617,15 @@ export const bodCodDeviationReportsRepository = {
 
       const savedSteps = await listApprovalSteps(id, trx);
       const currentStep = currentWorkflowStep(savedSteps);
+      const allowedActions = approvalActionsFor(
+        report.approval_track,
+        nextState.reportStatus,
+        currentStep,
+        access,
+      );
+      const shouldCheckAssignedScope =
+        allowedActions.length > 0 &&
+        isCentralFinalApproval(report.approval_track, nextState.reportStatus);
       return {
         id,
         reportNo: report.report_no,
@@ -596,7 +634,10 @@ export const bodCodDeviationReportsRepository = {
         approvalTrack: report.approval_track,
         currentStep,
         steps: savedSteps,
-        allowedActions: allowedActionsFor(nextState.reportStatus, currentStep, access.approveScope),
+        allowedActions:
+          shouldCheckAssignedScope && !(await canAccessAssignedCentralApproval(id, access, trx))
+            ? []
+            : allowedActions,
       };
     });
   },
@@ -621,7 +662,12 @@ export const bodCodDeviationReportsRepository = {
         approvalTrack: report.approval_track,
         currentStep,
         steps: savedSteps,
-        allowedActions: allowedActionsFor(report.status, currentStep, access.approveScope),
+        allowedActions: approvalActionsFor(
+          report.approval_track,
+          report.status,
+          currentStep,
+          access,
+        ),
         resultNotice,
       };
     });
@@ -651,9 +697,13 @@ export const bodCodDeviationReportsRepository = {
       access.scope,
     );
     // Viewing a report alone must never advertise authority to mutate it.
+    if (isCentralReadOnly(report.approval_track, access)) return detail;
     for (const action of ['edit', 'approve'] as const) {
       const actionScope = action === 'edit' ? access.editScope : access.approveScope;
-      const actions = allowedActionsFor(report.status, detail.currentStep, actionScope, action);
+      const actions =
+        action === 'edit'
+          ? allowedActionsFor(report.status, detail.currentStep, actionScope, action)
+          : approvalActionsFor(report.approval_track, report.status, detail.currentStep, access);
       if (actions.length === 0) continue;
       const writable = await buildEditableReportQuery(id, {
         ...access,
@@ -1049,6 +1099,7 @@ async function assertCanResubmitReport(
   await lockBodCodReport(id, trx);
   const row = await buildEditableReportQuery(id, access, trx).first();
   if (!row) throw new NotFoundError('BOD/COD deviation report not found');
+  assertCentralReportWriter(row.approval_track, access);
   if (row.status !== 'REVISION_REQUESTED') {
     throw new ConflictError(
       'BOD/COD deviation report can be resubmitted only after revision is requested',
@@ -1082,8 +1133,21 @@ async function assertCanChangeWorkflowStatus(
   ).first();
   if (!row) throw new NotFoundError('BOD/COD deviation report not found');
 
+  assertCentralReportWriter(row.approval_track, access);
+  if (isCentralFinalApproval(row.approval_track, row.status)) {
+    if (!access.roles?.includes('kpm_director')) {
+      throw new ForbiddenError('BOD/COD central final decision requires the KPM director');
+    }
+    if (access.assignedCentralApproveScope === null) {
+      throw new ForbiddenError('BOD/COD central final decision requires approval permission');
+    }
+    if (!(await canAccessAssignedCentralApproval(id, access, trx))) {
+      throw new NotFoundError('BOD/COD deviation report not found');
+    }
+  }
+
   const currentStep = editableCurrentStep(row);
-  const allowedActions = allowedActionsFor(row.status, currentStep, access.approveScope);
+  const allowedActions = approvalActionsFor(row.approval_track, row.status, currentStep, access);
   if (!allowedActions.includes(input.action)) {
     throw new ConflictError('BOD/COD workflow action is not allowed for current status', {
       currentStatus: row.status,
@@ -1099,7 +1163,31 @@ async function assertCanChangeWorkflowStatus(
     });
   }
 
+  if (
+    row.approval_track === 'CENTRAL' &&
+    row.status === 'WAITING_RESULT_NOTICE' &&
+    input.action === 'APPROVE' &&
+    !(await getResultNotice(id, trx))
+  ) {
+    throw new ConflictError('Save the BOD/COD result notice before submitting for approval', {
+      reason: 'RESULT_NOTICE_REQUIRED',
+      currentStatus: row.status,
+    });
+  }
+
   return row;
+}
+
+async function canAccessAssignedCentralApproval(
+  id: number,
+  access: BodCodDeviationAccess,
+  trx: Knex.Transaction,
+): Promise<boolean> {
+  const scope = access.assignedCentralApproveScope;
+  if (scope === undefined) return true;
+  if (scopeValue(scope) == null) return false;
+  const report = await buildEditableReportQuery(id, { ...access, scope }, trx).first();
+  return Boolean(report);
 }
 
 async function assertCanUpsertResultNotice(
@@ -1118,6 +1206,7 @@ async function assertCanUpsertResultNotice(
     trx,
   ).first();
   if (!row) throw new NotFoundError('BOD/COD deviation report not found');
+  assertCentralReportWriter(row.approval_track, access);
 
   if (
     row.status !== 'WAITING_RESULT_NOTICE' ||
@@ -1149,7 +1238,7 @@ function editableCurrentStep(row: EditableReportRow): BodCodWorkflowStepDTO | nu
     ...(currentStepId === null ? {} : { id: currentStepId }),
     stepNo: Number(row.current_step_no),
     roleCode: row.current_step_role_code,
-    roleLabel: '',
+    roleLabel: row.current_step_role_label ?? '',
     status: row.current_step_status,
     isCurrent: true,
   };
@@ -1226,6 +1315,7 @@ function buildEditableReportQuery(
       's.id as current_step_id',
       's.step_no as current_step_no',
       's.role_code as current_step_role_code',
+      's.role_label as current_step_role_label',
       's.status as current_step_status',
     );
 
@@ -1256,6 +1346,10 @@ function assertResubmissionIdentityMatches(
     ],
     [(row.point_code ?? null) !== (input.pointCode ?? null), 'pointCode'],
     [row.selected_parameter_code !== input.selectedParameterCode, 'selectedParameterCode'],
+    [
+      row.approval_track === 'CENTRAL' && row.province_name.trim() !== input.provinceName.trim(),
+      'provinceName',
+    ],
   ]
     .filter(([isMismatch]) => isMismatch)
     .map(([, field]) => field);
@@ -1337,8 +1431,9 @@ async function resetApprovalStepsForResubmission(
   reportId: number,
   now: Date,
   trx: Knex.Transaction,
+  approvalTrack: BodCodApprovalTrack,
 ): Promise<void> {
-  await buildResetApprovalStepsForResubmissionQuery(reportId, now, trx);
+  await buildResetApprovalStepsForResubmissionQuery(reportId, now, trx, approvalTrack);
   await buildRestartFirstApprovalStepForResubmissionQuery(reportId, now, trx);
 }
 
@@ -1346,21 +1441,24 @@ function buildResetApprovalStepsForResubmissionQuery(
   reportId: number,
   now: Date,
   connection: Knex | Knex.Transaction = db,
+  approvalTrack?: BodCodApprovalTrack,
 ): Knex.QueryBuilder {
-  return connection('bod_cod_approval_steps')
+  const steps = connection('bod_cod_approval_steps')
     .where('report_id', reportId)
-    .whereNull('deleted_at')
-    .update({
-      status: 'WAITING',
-      is_current: false,
-      actor_user_id: null,
-      actor_name: null,
-      actor_position: null,
-      decision: null,
-      comment: null,
-      decided_at: null,
-      updated_at: now,
-    });
+    .whereNull('deleted_at');
+  // Completed legacy reviews remain available for audit after the workflow restarts.
+  if (approvalTrack === 'CENTRAL') steps.whereNot('role_code', 'REVIEWER');
+  return steps.update({
+    status: 'WAITING',
+    is_current: false,
+    actor_user_id: null,
+    actor_name: null,
+    actor_position: null,
+    decision: null,
+    comment: null,
+    decided_at: null,
+    updated_at: now,
+  });
 }
 
 function buildRestartFirstApprovalStepForResubmissionQuery(
@@ -1383,15 +1481,38 @@ async function findNextApprovalStep(
   reportId: number,
   currentStepNo: number,
   trx: Knex.Transaction,
-): Promise<Pick<ApprovalStepRow, 'id' | 'step_no' | 'role_code'> | null> {
-  const row = await trx<ApprovalStepRow>('bod_cod_approval_steps')
+  approvalTrack: BodCodApprovalTrack,
+): Promise<Pick<ApprovalStepRow, 'id' | 'step_no' | 'role_code' | 'role_label'> | null> {
+  const steps = trx<ApprovalStepRow>('bod_cod_approval_steps')
     .where('report_id', reportId)
     .where('step_no', '>', currentStepNo)
-    .whereNull('deleted_at')
-    .select('id', 'step_no', 'role_code')
+    .whereNull('deleted_at');
+  if (approvalTrack === 'CENTRAL') steps.whereNot('role_code', 'REVIEWER');
+  const row = await steps
+    .select('id', 'step_no', 'role_code', 'role_label')
     .orderBy('step_no', 'asc')
     .first();
   return row ?? null;
+}
+
+function assertCentralNextStep(
+  report: EditableReportRow,
+  nextStep: Pick<ApprovalStepRow, 'role_code' | 'role_label'> | null,
+): void {
+  const expectedRole =
+    report.status === 'WAITING_APPROVAL'
+      ? null
+      : report.status === 'WAITING_RESULT_NOTICE'
+        ? 'APPROVER'
+        : 'RESULT_NOTICE';
+  if (
+    (nextStep?.role_code ?? null) !== expectedRole ||
+    (expectedRole === 'APPROVER' && nextStep?.role_label !== CENTRAL_APPROVER_LABEL)
+  ) {
+    throw new ConflictError('BOD/COD central workflow steps are inconsistent', {
+      currentStatus: report.status,
+    });
+  }
 }
 
 function nextWorkflowState(
@@ -1470,6 +1591,7 @@ async function updateCurrentApprovalStep(
   access: BodCodDeviationAccess,
   now: Date,
   trx: Knex.Transaction,
+  clearActorSnapshot: boolean,
 ): Promise<void> {
   await trx('bod_cod_approval_steps')
     .where('id', stepId)
@@ -1477,6 +1599,8 @@ async function updateCurrentApprovalStep(
       status,
       is_current: status === 'REVISION_REQUESTED',
       actor_user_id: access.actorUserId,
+      // A migrated central notice may have been reopened with a previous signer.
+      ...(clearActorSnapshot ? { actor_name: null, actor_position: null } : {}),
       decision: status,
       comment: note,
       decided_at: now,
@@ -1721,8 +1845,7 @@ function approvalStepsForTrack(
         roleCode: 'RESULT_NOTICE',
         roleLabel: 'เจ้าหน้าที่กฝม. (บันทึก/แก้ไขแบบแจ้งผล)',
       },
-      { stepNo: 3, roleCode: 'REVIEWER', roleLabel: 'ผอ.กฝม. (ทบทวน)' },
-      { stepNo: 4, roleCode: 'APPROVER', roleLabel: 'ผอ.กวภ. (อนุมัติ)' },
+      { stepNo: 3, roleCode: 'APPROVER', roleLabel: CENTRAL_APPROVER_LABEL },
     ];
   }
   return [
@@ -2075,7 +2198,10 @@ function toApprovalStepDTO(row: ApprovalStepRow): BodCodWorkflowStepDTO {
     id: Number(row.id),
     stepNo: Number(row.step_no),
     roleCode: row.role_code,
-    roleLabel: approvalStepRoleLabel(row.track, Number(row.step_no)) ?? row.role_label,
+    roleLabel:
+      row.track === 'CENTRAL'
+        ? row.role_label
+        : (approvalStepRoleLabel(row.track, Number(row.step_no)) ?? row.role_label),
     status: row.status,
     actorUserId: toNumberOrNull(row.actor_user_id),
     actorName:
@@ -2096,6 +2222,53 @@ function toApprovalStepDTO(row: ApprovalStepRow): BodCodWorkflowStepDTO {
 
 function currentWorkflowStep(steps: BodCodWorkflowStepDTO[]): BodCodWorkflowStepDTO | null {
   return steps.find((step) => step.isCurrent) ?? null;
+}
+
+function isCentralReadOnly(track: BodCodApprovalTrack, access: BodCodDeviationAccess): boolean {
+  return track === 'CENTRAL' && (access.roles?.includes('kwp_director') ?? false);
+}
+
+function assertCentralReportWriter(
+  track: BodCodApprovalTrack,
+  access: BodCodDeviationAccess,
+): void {
+  if (isCentralReadOnly(track, access)) {
+    throw new ForbiddenError('The KWP director has read-only access to central BOD/COD reports');
+  }
+}
+
+function isCentralFinalApproval(
+  track: BodCodApprovalTrack,
+  status: BodCodDeviationReportStatus,
+): boolean {
+  return track === 'CENTRAL' && status === 'WAITING_APPROVAL';
+}
+
+function approvalActionsFor(
+  track: BodCodApprovalTrack,
+  status: BodCodDeviationReportStatus,
+  currentStep: BodCodWorkflowStepDTO | null,
+  access: BodCodDeviationAccess,
+): BodCodAllowedAction[] {
+  if (isCentralReadOnly(track, access) || (track === 'CENTRAL' && status === 'WAITING_REVIEW')) {
+    return [];
+  }
+  if (isCentralFinalApproval(track, status)) {
+    if (
+      !access.roles?.includes('kpm_director') ||
+      currentStep?.roleCode !== 'APPROVER' ||
+      currentStep.roleLabel !== CENTRAL_APPROVER_LABEL ||
+      currentStep.status !== 'PENDING'
+    ) {
+      return [];
+    }
+    const scope =
+      access.assignedCentralApproveScope === undefined
+        ? access.approveScope
+        : access.assignedCentralApproveScope;
+    return allowedActionsFor(status, currentStep, scope);
+  }
+  return allowedActionsFor(status, currentStep, access.approveScope);
 }
 
 function allowedActionsFor(

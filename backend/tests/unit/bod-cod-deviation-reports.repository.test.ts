@@ -280,8 +280,7 @@ describe('bodCodDeviationReportsRepository access filters', () => {
         roleCode: 'RESULT_NOTICE',
         roleLabel: 'เจ้าหน้าที่กฝม. (บันทึก/แก้ไขแบบแจ้งผล)',
       },
-      { stepNo: 3, roleCode: 'REVIEWER', roleLabel: 'ผอ.กฝม. (ทบทวน)' },
-      { stepNo: 4, roleCode: 'APPROVER', roleLabel: 'ผอ.กวภ. (อนุมัติ)' },
+      { stepNo: 3, roleCode: 'APPROVER', roleLabel: 'ผอ.กฝม. (อนุมัติ)' },
     ]);
     expect(buildBodCodApprovalStepsForTests('REGIONAL')).toEqual([
       {

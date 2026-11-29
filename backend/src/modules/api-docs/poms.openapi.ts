@@ -518,6 +518,13 @@ const menuLocationAssignmentDescription =
 const menuApprovalAccessDescription =
   'Backend API: approve แยกรายเมนู ใช้ effective permission และ data scope ล่าสุดโดยไม่จำกัด role หรือ userType; ยังตรวจสถานะและขั้นตอนปัจจุบันของ workflow และไม่ให้สิทธิ์ข้ามเมนู. การเปิดอ่านเมนูใช้ view ตาม endpoint เดิม; ไม่เติม view หรือ edit ให้อัตโนมัติเมื่อบันทึก approve ใน custom snapshot';
 
+const bodCodCentralWriteAccessDescription =
+  'รายงาน CENTRAL ให้ kwp_director อ่านตาม view scope เท่านั้น การเขียนรายงานใน scope ตอบ 403 FORBIDDEN แม้มี custom grant';
+
+const bodCodResultNoticeAccessDescription =
+  'ต้องมี view + approve และผ่านทั้งสอง data scope ใช้ effective bod_cod_errors:approve และ action scope รวม OWN_FACTORY ได้ สำหรับ REGIONAL ไม่จำกัด role ต้องเป็น WAITING_RESULT_NOTICE / RESULT_NOTICE / PENDING การบันทึกคงขั้นเดิมและเก็บ updatedAt เป็นเวลาบันทึกจริง ตรวจสถานะภายใต้ lock ร่วมกับ cancel/workflow. ' +
+  bodCodCentralWriteAccessDescription;
+
 const replacePermissionsExample = {
   permissions: [
     {
@@ -3665,9 +3672,22 @@ const componentSchemas: Record<string, OpenApiObject> = {
     ],
     properties: {
       id: { type: 'integer', minimum: 1 },
-      stepNo: { type: 'integer', minimum: 1 },
-      roleCode: { type: 'string', enum: ['INSPECTOR', 'RESULT_NOTICE', 'REVIEWER', 'APPROVER'] },
-      roleLabel: { type: 'string' },
+      stepNo: {
+        type: 'integer',
+        minimum: 1,
+        description:
+          'ลำดับขั้นในรายงานฉบับนั้น ขั้น APPROVER ของ CENTRAL อาจอยู่ลำดับ 3 หรือ 4 ใช้ roleCode และ roleLabel เพื่ออ่านบทบาทของขั้น',
+      },
+      roleCode: {
+        type: 'string',
+        enum: ['INSPECTOR', 'RESULT_NOTICE', 'REVIEWER', 'APPROVER'],
+        description:
+          'CENTRAL ใช้ INSPECTOR, RESULT_NOTICE, APPROVER ส่วน REVIEWER ใช้อ่านประวัติเดิม',
+      },
+      roleLabel: {
+        type: 'string',
+        description: 'ตำแหน่งและหน้าที่ของขั้น สำหรับ CENTRAL ใช้ค่าที่บันทึกในรายงานฉบับนั้น',
+      },
       status: {
         type: 'string',
         enum: ['PENDING', 'WAITING', 'APPROVED', 'REJECTED', 'REVISION_REQUESTED'],
@@ -3720,7 +3740,22 @@ const componentSchemas: Record<string, OpenApiObject> = {
       },
       reportRoundNo: { type: 'integer', enum: [1, 2], description: 'ครึ่งปี ไม่ใช่เลขครั้งรายปี' },
       reportYear: { type: 'integer', minimum: 2500, maximum: 2700 },
-      statusCode: { type: 'string', enum: [...BOD_COD_DEVIATION_REPORT_STATUSES] },
+      approvalTrack: {
+        type: 'string',
+        enum: ['CENTRAL', 'REGIONAL'],
+        description: 'สายงานของรายงาน ใช้กำหนดผู้ดำเนินการของขั้นอนุมัติ',
+      },
+      statusCode: {
+        type: 'string',
+        enum: [...BOD_COD_DEVIATION_REPORT_STATUSES],
+        description:
+          'ส่งแบบแจ้งผล CENTRAL แล้วเข้าสู่ WAITING_APPROVAL ส่วน WAITING_REVIEW รองรับข้อมูลเดิมและตัวกรอง',
+      },
+      currentStep: {
+        oneOf: [schemaRef('BodCodWorkflowStep'), { type: 'object', nullable: true, enum: [null] }],
+        description:
+          'ขั้นที่กำลังดำเนินการจากรายละเอียดหรือผลคำสั่ง คืน null เมื่อไม่มีขั้นปัจจุบัน',
+      },
       steps: {
         type: 'array',
         items: schemaRef('BodCodWorkflowStep'),
@@ -3730,7 +3765,7 @@ const componentSchemas: Record<string, OpenApiObject> = {
         type: 'array',
         items: { type: 'string', enum: ['CANCEL', 'APPROVE', 'REQUEST_REVISION', 'REJECT'] },
         description:
-          'รวมผลจาก action scope แยกกัน: edit ใช้กับ CANCEL, approve ใช้กับ APPROVE/REQUEST_REVISION/REJECT; view อย่างเดียวคืน []. REJECT คืนให้ผู้มี bod_cod_errors:approve ในขอบเขตที่เข้าถึงได้ทุกสถานะโดยไม่ต้องมี current step. APPROVE/REQUEST_REVISION ยังตรวจสถานะและ current step โดยไม่จำกัด role; approveScope รวม OWN_FACTORY ได้. CANCEL ใช้ edit scope OWN_FACTORY พร้อมสิทธิ์โรงงานจริง',
+          'ประเมินสิทธิ์และ scope ของบัญชีผู้เรียก APPROVE/REQUEST_REVISION/REJECT ใช้ effective approve และ view ส่วน CANCEL ใช้ edit scope OWN_FACTORY พร้อมสิทธิ์โรงงานจริง. CENTRAL คืน [] ให้ kwp_director ขั้น WAITING_REVIEW ใช้อ่านประวัติ ส่วนขั้นอนุมัติสุดท้ายคืน workflow actions เฉพาะ kpm_director ที่มีสิทธิ์และอยู่ใน scope. สำหรับ REGIONAL ผู้มีสิทธิ์ REJECT ใช้ได้ทุกสถานะโดยไม่ต้องมี current step และใช้กติกานี้กับสถานะอื่นของ CENTRAL ตามข้อกำหนด role. ที่ WAITING_RESULT_NOTICE การมี APPROVE เปิดให้บันทึกแบบแจ้งผลได้ ส่วน CENTRAL ต้องบันทึกก่อนส่งอนุมัติ',
       },
       reporterName: nullableStringSchema(255),
       submittedAt: { type: 'string', format: 'date-time', nullable: true },
@@ -6896,6 +6931,8 @@ const extraPaths: Record<string, OpenApiObject> = {
       tag: 'BOD/COD Deviation Reports',
       summary: 'List BOD/COD deviation reports',
       operationId: 'listBodCodReports',
+      description:
+        'ต้องมี bod_cod_errors:view คืน approvalTrack และ statusCode ของแต่ละรายงาน ใช้ WAITING_APPROVAL สำหรับคิวอนุมัติทั้งสองสาย ส่วน WAITING_REVIEW รองรับการกรองข้อมูลเดิม',
       parameters: [
         queryEnum('status', [...BOD_COD_DEVIATION_REPORT_STATUSES], 'กรองสถานะ'),
         queryEnum('parameterCode', ['BOD', 'COD'], 'กรองพารามิเตอร์'),
@@ -6908,7 +6945,8 @@ const extraPaths: Record<string, OpenApiObject> = {
       summary: 'Create BOD/COD deviation report',
       operationId: 'createBodCodReport',
       description:
-        'ต้องมี bod_cod_errors:view + edit และผ่านทั้งสอง data scope (binary action scope null ใช้ view scope); ผู้มี effective bod_cod_errors:edit สร้างได้ตาม action scope โดยไม่จำกัด role หรือ userType. ระบุ connectedMeasurementPointId หรือ pointCode ที่ชี้จุดของโรงงานได้เพียงจุดเดียวและมี selectedParameterCode; ถ้าส่งทั้งสองต้องตรงกัน. หาโรงงานและจังหวัดสำหรับออกเลขรายงานด้วย eligible ID และ internal factory ID ของจุดที่ตรวจสิทธิ์แล้ว; master อีกแถวที่ code ตรงกับทะเบียนใหม่ไม่เปลี่ยนโรงงานที่ยื่น. พารามิเตอร์จุดรองรับ code BOD/COD หรือชื่อรวมหน่วย mg/l โดย request ยังคงส่ง code. ปี พ.ศ./ครึ่งปีต้องเป็นปัจจุบันตาม Asia/Bangkok ตรวจหลัง lock ก่อนบันทึก. จุด+พารามิเตอร์+ปีมีคำขอค้างได้หนึ่งรายการ (APPROVED/REJECTED/CANCELLED เป็นสถานะสิ้นสุด); serialize การสร้างพร้อมกัน. 409 CONFLICT details.reason REPORT_PERIOD_CLOSED หรือ PENDING_REPORT_EXISTS; จุด/พารามิเตอร์ไม่ถูกต้อง 400 BAD_REQUEST, ไม่มีสิทธิ์ action 403 FORBIDDEN. ไม่รับ reportSequenceNo ใน request และไม่แก้ reportNo เก่า',
+        'ต้องมี bod_cod_errors:view + edit และผ่านทั้งสอง data scope (binary action scope null ใช้ view scope). ระบุ connectedMeasurementPointId หรือ pointCode ที่ชี้จุดของโรงงานได้เพียงจุดเดียวและมี selectedParameterCode; ถ้าส่งทั้งสองต้องตรงกัน. หาโรงงานและจังหวัดสำหรับออกเลขรายงานด้วย eligible ID และ internal factory ID ของจุดที่ตรวจสิทธิ์แล้ว; master อีกแถวที่ code ตรงกับทะเบียนใหม่ไม่เปลี่ยนโรงงานที่ยื่น. พารามิเตอร์จุดรองรับ code BOD/COD หรือชื่อรวมหน่วย mg/l โดย request ยังคงส่ง code. ปี พ.ศ./ครึ่งปีต้องเป็นปัจจุบันตาม Asia/Bangkok ตรวจหลัง lock ก่อนบันทึก. จุด+พารามิเตอร์+ปีมีคำขอค้างได้หนึ่งรายการ (APPROVED/REJECTED/CANCELLED เป็นสถานะสิ้นสุด); serialize การสร้างพร้อมกัน. 409 CONFLICT details.reason REPORT_PERIOD_CLOSED หรือ PENDING_REPORT_EXISTS; จุด/พารามิเตอร์ไม่ถูกต้อง 400 BAD_REQUEST, ไม่มีสิทธิ์ action 403 FORBIDDEN. ไม่รับ reportSequenceNo ใน request และไม่แก้ reportNo เก่า. ' +
+        bodCodCentralWriteAccessDescription,
       requestBody: jsonRequestBody(schemaRef('BodCodReportRequest'), bodCodReportExample),
       successStatus: '201',
       successSchema: schemaRef('BodCodReportResponse'),
@@ -6937,7 +6975,7 @@ const extraPaths: Record<string, OpenApiObject> = {
       summary: 'Get BOD/COD deviation report detail',
       operationId: 'getBodCodReportById',
       description:
-        'ต้องมี bod_cod_errors:view และรายงานอยู่ใน data scope ของผู้ใช้ คืน steps[].actorName เป็นชื่อผู้ดำเนินการแต่ละขั้นตอน (string หรือ null); currentStep ใช้ข้อมูลขั้นตอนเดียวกับ steps',
+        'ต้องมี bod_cod_errors:view และรายงานอยู่ใน data scope ของผู้ใช้ คืน steps[].actorName เป็นชื่อผู้ดำเนินการแต่ละขั้นตอน (string หรือ null) สำหรับ CENTRAL ใช้ steps[].roleLabel ที่บันทึกไว้ currentStep ใช้ข้อมูลขั้นตอนเดียวกับ steps ใช้ allowedActions ล่าสุดของบัญชีผู้เรียกประกอบการแสดงปุ่ม',
       parameters: [idParameter],
       successSchema: schemaRef('BodCodReportResponse'),
     }),
@@ -6948,7 +6986,8 @@ const extraPaths: Record<string, OpenApiObject> = {
       summary: 'Resubmit BOD/COD deviation report',
       operationId: 'resubmitBodCodReport',
       description:
-        'ต้องมี view + edit และผ่านทั้งสอง data scope; เฉพาะ factory_operator scope OWN_FACTORY และ REVISION_REQUESTED. คง identity, reportNo และ reportSequenceNo; ใช้ปี/ครึ่งปีเดิมได้แม้ข้ามรอบ ตรวจสถานะซ้ำภายใต้ lock ร่วมกับการยกเลิก/พิจารณา',
+        'ต้องมี view + edit และผ่านทั้งสอง data scope โดย edit ต้องใช้ OWN_FACTORY และรายงานต้องเป็น REVISION_REQUESTED คง identity, reportNo และ reportSequenceNo ใช้ปี/ครึ่งปีเดิมได้แม้ข้ามรอบ CENTRAL ต้องส่ง provinceName เดิม ถ้าต่างจากเดิมตอบ 409 CONFLICT และใส่ provinceName ใน details.fields. ตรวจสถานะและ identity ซ้ำภายใต้ lock ร่วมกับการยกเลิก/พิจารณา. ' +
+        bodCodCentralWriteAccessDescription,
       parameters: [idParameter],
       requestBody: jsonRequestBody(schemaRef('BodCodReportResubmissionRequest'), {
         ...bodCodReportExample,
@@ -6956,13 +6995,17 @@ const extraPaths: Record<string, OpenApiObject> = {
       }),
       successSchema: schemaRef('BodCodReportResponse'),
       extraResponses: {
-        '409': errorResponse('สถานะ/ขั้นตอน/identity ไม่อนุญาต ให้โหลดรายละเอียดล่าสุด', {
-          success: false,
-          error: {
-            code: 'CONFLICT',
-            message: 'BOD/COD workflow action is not allowed for current status',
+        '409': errorResponse(
+          'สถานะหรือ identity ไม่อนุญาต ให้โหลดรายละเอียดล่าสุด สำหรับ CENTRAL ที่ส่ง provinceName ต่างจากเดิม ดู details.fields',
+          {
+            success: false,
+            error: {
+              code: 'CONFLICT',
+              message: 'BOD/COD report identity fields cannot be changed during resubmission',
+              details: { fields: ['provinceName'] },
+            },
           },
-        }),
+        ),
       },
     }),
   },
@@ -6973,7 +7016,8 @@ const extraPaths: Record<string, OpenApiObject> = {
       operationId: 'cancelBodCodReport',
       parameters: [idParameter],
       description:
-        'ไม่รับ request body; ต้องมี bod_cod_errors:view + edit และผ่านทั้งสอง data scope. editScope ต้องเป็น OWN_FACTORY พร้อมสิทธิ์โรงงานจริงผ่าน assigned juristic/factory access โดยไม่จำกัด role. ยกเลิกได้ทุกสถานะรวม REJECTED ยกเว้น APPROVED/CANCELLED (409 CONFLICT). editScope ไม่ใช่ OWN_FACTORY 403 FORBIDDEN; นอก scope/ไม่พบ 404 NOT_FOUND. ตรวจซ้ำภายใต้ transaction lock ร่วมกับ workflow/resubmit/result-notice บันทึก event CANCEL และเลิก current step ไม่ลบข้อมูล. ยกเลิกซ้ำไม่เพิ่ม event. คืน reportSequenceNo เดิม (legacy null), statusCode CANCELLED, currentStep null, steps จริง และ allowedActions []',
+        'ไม่รับ request body; ต้องมี bod_cod_errors:view + edit และผ่านทั้งสอง data scope. editScope ต้องเป็น OWN_FACTORY พร้อมสิทธิ์โรงงานจริงผ่าน assigned juristic/factory access. ยกเลิกได้ทุกสถานะรวม REJECTED ยกเว้น APPROVED/CANCELLED (409 CONFLICT). editScope ไม่ใช่ OWN_FACTORY 403 FORBIDDEN; นอก scope/ไม่พบ 404 NOT_FOUND. ตรวจซ้ำภายใต้ transaction lock ร่วมกับ workflow/resubmit/result-notice บันทึก event CANCEL และเลิก current step ไม่ลบข้อมูล. ยกเลิกซ้ำไม่เพิ่ม event. คืน reportSequenceNo เดิม (legacy null), statusCode CANCELLED, currentStep null, steps จริง และ allowedActions []. ' +
+        bodCodCentralWriteAccessDescription,
       successSchema: schemaRef('BodCodReportResponse'),
       extraResponses: {
         '200': {
@@ -7014,23 +7058,26 @@ const extraPaths: Record<string, OpenApiObject> = {
       summary: 'Change BOD/COD workflow status',
       operationId: 'changeBodCodWorkflowStatus',
       description:
-        'ต้องมี bod_cod_errors:view + bod_cod_errors:approve และผ่านทั้งสอง data scope. REJECT ได้ทุกสถานะเป็น REJECTED และไม่ต้องมี current step; ไม่บังคับเหตุผล officerNote เป็น optional nullable ค่าว่าง normalize เป็น null. REJECT, APPROVE และ REQUEST_REVISION ใช้ effective approveScope รวม OWN_FACTORY ได้ โดยไม่จำกัดชื่อ role. APPROVE/REQUEST_REVISION ยังคงต้องมี current step PENDING และสถานะตรงขั้น INSPECTOR, RESULT_NOTICE, REVIEWER หรือ APPROVER ตาม workflow; สิทธิ์ approve ไม่ข้ามขั้น. ตรวจสถานะภายใต้ lock ร่วมกับ cancel/resubmit' +
-        ' ' +
-        menuApprovalAccessDescription,
+        'Backend API ใช้ approve แยกรายเมนู ต้องมี bod_cod_errors:view + bod_cod_errors:approve และผ่านทั้งสอง data scope รวม OWN_FACTORY การกำหนด approve ไม่เติม view หรือ edit ให้อัตโนมัติ ตรวจสถานะและขั้นตอนปัจจุบันภายใต้ lock ร่วมกับ cancel/resubmit. ' +
+        'REGIONAL ใช้ effective permission โดยไม่จำกัด role หรือ userType ผู้มีสิทธิ์ REJECT ได้ทุกสถานะเป็น REJECTED และไม่ต้องมี current step นโยบายนี้ใช้กับสถานะอื่นของ CENTRAL ตามข้อกำหนด role และไม่บังคับเหตุผล ค่า officerNote ว่างบันทึกเป็น null. ' +
+        'CENTRAL ส่งแบบแจ้งผลที่บันทึกแล้วจาก RESULT_NOTICE ไป WAITING_APPROVAL โดยตรง ถ้ายังไม่มีแบบแจ้งผลตอบ 409 CONFLICT พร้อม details.reason RESULT_NOTICE_REQUIRED ที่ WAITING_APPROVAL ใช้ APPROVE, REQUEST_REVISION หรือ REJECT ได้เฉพาะ kpm_director ที่มีสิทธิ์ในทั้งสอง scope และขั้นปัจจุบันเป็น APPROVER / PENDING ของ ผอ.กฝม. APPROVE สำเร็จคืน APPROVED และ currentStep null. ' +
+        bodCodCentralWriteAccessDescription,
       parameters: [idParameter],
       requestBody: jsonRequestBody(schemaRef('BodCodWorkflowActionRequest'), {
         action: 'REJECT',
       }),
       successSchema: schemaRef('BodCodReportResponse'),
-      successDescription: 'เปลี่ยน workflow สำเร็จ; action REJECT คืน statusCode REJECTED',
+      successDescription:
+        'เปลี่ยน workflow สำเร็จ ส่งแบบแจ้งผล CENTRAL คืน WAITING_APPROVAL ผอ.กฝม. อนุมัติคืน APPROVED และ action REJECT คืน REJECTED',
       extraResponses: {
         '409': errorResponse(
-          'สถานะ/ขั้นตอน/identity ของ APPROVE/REQUEST_REVISION ไม่อนุญาต ให้โหลดรายละเอียดล่าสุด; REJECT ไม่จำกัดสถานะหรือ current step',
+          'สถานะหรือขั้นปัจจุบันเปลี่ยน ให้โหลดรายละเอียดล่าสุด สำหรับ CENTRAL ถ้าส่งแบบแจ้งผลก่อนบันทึก ให้บันทึกแบบแจ้งผลเมื่อได้ details.reason RESULT_NOTICE_REQUIRED',
           {
             success: false,
             error: {
               code: 'CONFLICT',
-              message: 'BOD/COD workflow action is not allowed for current status',
+              message: 'Save the BOD/COD result notice before submitting for approval',
+              details: { reason: 'RESULT_NOTICE_REQUIRED', currentStatus: 'WAITING_RESULT_NOTICE' },
             },
           },
         ),
@@ -7042,10 +7089,7 @@ const extraPaths: Record<string, OpenApiObject> = {
       tag: 'BOD/COD Deviation Reports',
       summary: 'Create BOD/COD result notice',
       operationId: 'createBodCodResultNotice',
-      description:
-        'ต้องมี view + approve และผ่านทั้งสอง data scope; ใช้ effective bod_cod_errors:approve และ action scope รวม OWN_FACTORY โดยไม่จำกัด role; ต้องเป็น WAITING_RESULT_NOTICE / RESULT_NOTICE / PENDING. การบันทึกไม่เปลี่ยนขั้นหรือสิทธิ์ workflow action. เก็บ updatedAt เป็นเวลาบันทึกจริง ตรวจสถานะภายใต้ lock ร่วมกับ cancel/workflow' +
-        ' ' +
-        menuApprovalAccessDescription,
+      description: bodCodResultNoticeAccessDescription,
       parameters: [idParameter],
       requestBody: jsonRequestBody(schemaRef('BodCodResultNoticeRequest'), {
         reportCorrectness: 'ถูกต้องครบถ้วน',
@@ -7069,10 +7113,7 @@ const extraPaths: Record<string, OpenApiObject> = {
       tag: 'BOD/COD Deviation Reports',
       summary: 'Update BOD/COD result notice',
       operationId: 'updateBodCodResultNotice',
-      description:
-        'ต้องมี view + approve และผ่านทั้งสอง data scope; ใช้ effective bod_cod_errors:approve และ action scope รวม OWN_FACTORY โดยไม่จำกัด role; ต้องเป็น WAITING_RESULT_NOTICE / RESULT_NOTICE / PENDING. การบันทึกไม่เปลี่ยนขั้นหรือสิทธิ์ workflow action. เก็บ updatedAt เป็นเวลาบันทึกจริง ตรวจสถานะภายใต้ lock ร่วมกับ cancel/workflow' +
-        ' ' +
-        menuApprovalAccessDescription,
+      description: bodCodResultNoticeAccessDescription,
       parameters: [idParameter],
       requestBody: jsonRequestBody(schemaRef('BodCodResultNoticeRequest'), {
         reportCorrectness: 'ไม่ถูกต้องครบถ้วน',

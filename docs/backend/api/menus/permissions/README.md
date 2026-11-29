@@ -87,19 +87,19 @@ Data-scoped `allow` ที่บันทึกใหม่ต้องมี sc
 
 ### สิทธิ์อนุมัติแยกรายเมนู
 
-Backend API อนุญาตผู้ที่ได้รับ `approve` ของเมนูใดให้ทำรายการอนุมัติในเมนูนั้นตาม scope และสถานะ/ขั้นตอนปัจจุบัน โดยไม่จำกัดชื่อ role หรือ `userType` และคืน `allowedActions` ตามสิทธิ์จริงเมื่อ endpoint มี field นี้
+Backend API ใช้ `approve` ของเมนูนั้นตาม scope และเงื่อนไขของขั้นปัจจุบัน และคืน `allowedActions` ตามสิทธิ์จริงเมื่อ endpoint มี field นี้ กฎเฉพาะงานยังมีผล เช่น ขั้นอนุมัติสุดท้ายของรายงาน BOD/COD ส่วนกลางต้องเป็น ผอ.กฝม. (`kpm_director`)
 
-รอบนี้เปลี่ยนเฉพาะ backend และ OpenAPI ไม่ปรับ frontend หรือการ refresh สิทธิ์ใน App ข้อจำกัด role/userType เดิมในหน้าเว็บจึงยังอาจซ่อนหรือปิดปุ่มอนุมัติแม้ API อนุญาต ผลการแก้ backend ไม่ใช่การยืนยันว่าปุ่มหน้าเว็บรองรับครบแล้ว
+หน้าเว็บอาจมีเงื่อนไขการแสดงปุ่มตามสายงานและ role ให้ใช้รายละเอียดล่าสุดเพื่อยืนยัน `allowedActions` ของรายงานก่อนส่งคำสั่ง
 
 | เมนู | สิทธิ์อ่านเพื่อเปิดรายการ/รายละเอียด | สิทธิ์อนุมัติและ contract |
 | --- | --- | --- |
 | ขอเชื่อมต่อ | `cems_wpms_requests:view` | `cems_wpms_requests:approve`; [review/status/verify-connection](../connection-requests/README.md#approval-access) |
 | กวภ. | `kwp_forms:view` | `kwp_forms:approve`; [workflow](../kwp-forms/README.md#get-apiv1kwp-form-submissionsidworkflow) |
-| BOD/COD | `bod_cod_errors:view` | `bod_cod_errors:approve`; mutation ต้องมี view ร่วมด้วยและผ่านทั้งสอง scope; [สิทธิ์การพิจารณา](../bod-cod-deviation-reports/README.md#สิทธิ์การพิจารณา) |
+| BOD/COD | `bod_cod_errors:view` | `bod_cod_errors:approve` ร่วมกับ view และผ่านทั้งสอง scope ส่วนกลางตรวจข้อกำหนดของ role เพิ่มจาก grant ดู [สิทธิ์การพิจารณา](../bod-cod-deviation-reports/README.md#สิทธิ์การพิจารณา) |
 | คำขอแก้ไขโรงงาน POMS | `factories:view` | `factories:approve` ร่วมกับ view; [คำขอแก้ไขโรงงาน](../master-data/factory-edit-requests.md) |
 | โรงงานที่เข้าข่าย | `eligible_factories:view` | `eligible_factories:approve` ร่วมกับ view สำหรับ review; [พิจารณาคำขอเพิ่มโรงงาน](../eligible-factories/README.md#post-apiv1eligible-factoriesadd-requestsidreview) |
 
-`approve` เป็นคนละ grant ในแต่ละเมนู ไม่ให้ approve ของเมนูอื่น และไม่เติม `view` หรือ `edit` เข้า custom snapshot อัตโนมัติ การอ่านรายการและรายละเอียดผ่าน API ยังต้องมี view ของเมนูนั้นแยกตาม endpoint; การเลือก view และ approve ไม่ได้ยกเลิกข้อจำกัด UI เดิมใน release ที่แก้เฉพาะ backend นี้ ขอบเขตอ่านที่กว้างกว่าไม่ขยายขอบเขตอนุมัติ และสิทธิ์อนุมัติไม่ข้ามสถานะหรือ current step ของ workflow
+`approve` เป็น grant แยกในแต่ละเมนู การอ่านรายการและรายละเอียดผ่าน API ต้องมี `view` ของเมนูนั้นตาม endpoint การบันทึก custom `approve` จะเก็บตาม grant ที่เลือก ขอบเขตอ่านและอนุมัติยังใช้แยกกัน และ workflow ตรวจสถานะ ขั้นปัจจุบัน และ role ตามสัญญาของเมนู
 
 Account and assignment invariants (location assignment เป็นข้อกำหนดของ `role_default`; `custom` ใช้ scope และพื้นที่ที่บันทึกใน snapshot):
 

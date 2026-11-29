@@ -23,7 +23,7 @@ curl 'https://d-poms.diw.go.th/api/v1/me/menu-badges' \
 - ผู้ประกอบการใช้ `view` โดยไม่บังคับ `approve` และไม่เห็น Badge คำขอเพิ่มโรงงานเข้าข่าย
 - การแจ้งเตือนใช้เพียง `notifications:view` ไม่บังคับ `approve`
 - Chat ใช้เพียง `chat:view` และขอบเขตอ่านเดียวกับรายการ Chat ไม่บังคับ `chat:ask`, `chat:answer` หรือ `approve`
-- ใช้ขอบเขตเดียวกับ API รายการของแต่ละเมนู เช่น โรงงานที่ผูก/มอบหมาย ภาค จังหวัด นิคม และประเภทโรงงานตาม effective scope บัญชี role เดียวกันจึงอาจได้ผลต่างกัน
+- ใช้ขอบเขตเดียวกับ API รายการของแต่ละเมนู เช่น โรงงานที่ผูก/มอบหมาย ภาค จังหวัด นิคม และประเภทโรงงานตาม effective scope สำหรับคิวอนุมัติ BOD/COD ของผู้อำนวยการ รายงานต้องอยู่ทั้งใน `view` scope และ `approve` scope ของบัญชี
 - Badge ไม่ให้สิทธิ์บันทึกหรืออนุมัติเพิ่มเติม API ดำเนินการต้องตรวจสิทธิ์ของตัวเองตามเดิม
 
 | Response key | Permission `view` | Permission `approve` สำหรับงานคำขอ |
@@ -92,15 +92,17 @@ HTTP `200` พร้อม `Cache-Control: private, no-store`
 | `kwp_forms` | officer/admin | `SUBMITTED`, `UNDER_REVIEW` |
 | `bod_cod_errors` | operator | `REVISION_REQUESTED` |
 | `bod_cod_errors` | officer/admin | `SUBMITTED`, `REVISED_PENDING_REVIEW`, `WAITING_RESULT_NOTICE` |
-| `bod_cod_errors` | Director | `WAITING_REVIEW`, `WAITING_APPROVAL` |
+| `bod_cod_errors` | ผอ.กฝม. (`kpm_director`) | `WAITING_APPROVAL` ใน `CENTRAL` ที่มีขั้นอนุมัติปัจจุบัน `APPROVER` / `PENDING` ของ ผอ.กฝม. |
+| `bod_cod_errors` | ผอ.ศูนย์ฯ (`center_director`) | `WAITING_APPROVAL` ใน `REGIONAL` ที่มีขั้นอนุมัติปัจจุบัน `APPROVER` / `PENDING` |
+| `bod_cod_errors` | ผอ.กวภ. (`kwp_director`) | คืน `false` สำหรับคิวผู้อำนวยการ |
 | `eligible_factories` | ผู้ไม่ใช่ operator ที่มี view และ approve | `PENDING_REVIEW` |
 
 - operator คือ `userType = operator`; officer คือ `userType = officer`; admin ตรวจจาก role `admin`
 - Director คือ `kpm_director`, `center_director`, `kwp_director` ตรวจทุก role ใน `roles[]` ของ authorization context ปัจจุบัน ซึ่งเป็นแหล่งเดียวกับ `roles`/`roleCodes` ใน auth DTO ไม่รับ role จาก query
-- Director ทั้งสามนับทั้งสองสถานะ ไม่จำกัดตามขั้นที่ role นั้นกดอนุมัติได้ ถ้ามี `admin` ร่วมกับ Director ใช้เกณฑ์ admin
+- ถ้ามี `admin` ร่วมกับ Director ใช้เกณฑ์ admin สำหรับคิวผู้อำนวยการของ BOD/COD ถ้า `approve` เป็น binary grant ให้ใช้ `view` scope ดู [สิทธิ์ของขั้นอนุมัติ BOD/COD](../../menus/bod-cod-deviation-reports/README.md#สิทธิ์การพิจารณา)
 - เมนูข้อมูลพื้นฐาน ขอเชื่อมต่อ และ กวภ. ใช้เกณฑ์เจ้าหน้าที่เดียวกันสำหรับ Director
 - หากข้อมูลมี alias `WAITING_FACTORY_DEVICE_CONFIG`, `WAITING_FACTORY_DEVICE_CONFIGURATION`, `WAITING_DEVICE_CONFIG` ให้นับเหมือน `WAITING_CONNECTION` โดยไม่สร้างสถานะใหม่
-- ไม่เพิ่มตัวกรอง `edit`, `allowedActions`, ผู้สร้างคำขอ หรือ `currentStep` นอกเหนือจากขอบเขตการเข้าถึงรายการเดิม
+- กติกางานคำขอใช้สถานะและขอบเขตข้างต้น สำหรับคิวอนุมัติ BOD/COD ของผู้อำนวยการ ตรวจสายงานและขั้นปัจจุบันเพิ่มเติมตามตาราง
 - กลุ่มผู้ใช้อื่นคืน `false` สำหรับงานคำขอที่ไม่มีเกณฑ์รองรับ โดยเมนู `eligible_factories` ใช้เงื่อนไขผู้ไม่ใช่ operator ตามตาราง
 
 ### Chat ที่มีข้อความล่าสุดจากอีกฝ่าย

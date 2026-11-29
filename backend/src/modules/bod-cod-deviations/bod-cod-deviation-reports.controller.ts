@@ -3,6 +3,7 @@ import { StatusCodes } from 'http-status-codes';
 import { env } from '../../config/env';
 import { BadRequestError } from '../../shared/errors/AppError';
 import { getScopeDetails } from '../../shared/middlewares/authorize';
+import { getOfficerWritePermissionScope } from '../auth/officer-write-permission-policy';
 import { createBodCodAttachmentStorage } from './bod-cod-deviation-attachments.service';
 import { bodCodDeviationReportsService } from './bod-cod-deviation-reports.service';
 import {
@@ -162,10 +163,12 @@ export const bodCodDeviationReportsController = {
       const actorUserId = requireActorUserId(req);
       const { id } = bodCodDeviationReportIdParamsSchema.parse(req.params);
       const payload = changeBodCodWorkflowStatusSchema.parse(req.body);
+      const assignedCentralApproveScope = getAssignedCentralApproveScope(req);
       const data = await bodCodDeviationReportsService.changeWorkflowStatus(id, payload, {
         actorUserId,
         scope: getBodCodActionDataScope(req, 'approve'),
         approveScope: getBodCodActionDataScope(req, 'approve'),
+        ...(assignedCentralApproveScope === undefined ? {} : { assignedCentralApproveScope }),
         viewScope: getScopeDetails(req, 'bod_cod_errors:view'),
         regionalAccess: req.user?.regionalAccess ?? undefined,
         roles: req.user?.roles ?? [],
@@ -210,6 +213,20 @@ function getBodCodActionDataScope(req: Request, action: 'edit' | 'approve') {
   const scope = getScopeDetails(req, `bod_cod_errors:${action}`);
   // Binary grants carry no data scope: keep the view scope instead of widening access.
   return scope?.scope === null ? getScopeDetails(req, 'bod_cod_errors:view') : scope;
+}
+
+function getAssignedCentralApproveScope(req: Request) {
+  const permission = 'bod_cod_errors:approve';
+  const user = req.user;
+  if (!user || getOfficerWritePermissionScope(user, permission, req.method) === undefined) {
+    return undefined;
+  }
+  // The central final decision always uses the assigned grant, including with the write override.
+  if (!Object.hasOwn(user.scopes, permission)) return null;
+  const scope = user.scopeDetails?.[permission] ?? user.scopes[permission];
+  return scope === null || (typeof scope === 'object' && scope.scope === null)
+    ? (getScopeDetails(req, 'bod_cod_errors:view') ?? null)
+    : scope;
 }
 
 function getPublicBaseUrl(req: Request): string {

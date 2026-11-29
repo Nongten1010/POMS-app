@@ -15,8 +15,10 @@ permission code, alias ที่ frontend ใช้, และ scope keyword ท
 1. เรียก `GET /api/v1/bod-cod-deviation-reports/factories` เพื่อเลือกโรงงาน จุดตรวจวัด ปี และรอบที่ยังยื่นได้
 2. ถ้ามีไฟล์ ให้ upload ทีละไฟล์ผ่าน `POST /api/v1/bod-cod-deviation-reports/attachments`
 3. ส่งรายงานผ่าน `POST /api/v1/bod-cod-deviation-reports`; backend ออก `reportNo` และเริ่ม workflow ทันที
-4. อ่านรายการหรือรายละเอียด แล้วใช้ `allowedActions` และ `currentStep` ควบคุม action ที่แสดง
-5. เมื่อถูกขอแก้ไข ผู้ประกอบการส่งข้อมูลทั้งฉบับใหม่ผ่าน `PUT /:id/resubmission`; เจ้าหน้าที่ใช้ workflow action และ result notice endpoints ตามขั้นปัจจุบัน
+4. อ่านรายการและเปิดรายละเอียดก่อนดำเนินการ ใช้ `allowedActions` และ `currentStep` ล่าสุดจากรายละเอียดเพื่อแสดงและตรวจคำสั่ง
+5. เจ้าหน้าที่ตรวจความถูกต้องด้วย `APPROVE` ที่ขั้น `INSPECTOR` แล้วบันทึกแบบแจ้งผลผ่าน `POST` หรือ `PUT /:id/result-notice` ระบบคงสถานะ `WAITING_RESULT_NOTICE` จนกว่าจะส่งอนุมัติ
+6. ส่งแบบแจ้งผลที่บันทึกแล้วด้วย `APPROVE` ที่ขั้น `RESULT_NOTICE` ทั้งสองสายจะเข้าสู่ `WAITING_APPROVAL` ผอ.กฝม. อนุมัติส่วนกลาง และ ผอ.ศูนย์ฯ อนุมัติส่วนภูมิภาค โดยใช้ `APPROVE` ที่ขั้น `APPROVER`
+7. เมื่อถูกขอแก้ไข ผู้ประกอบการส่งข้อมูลทั้งฉบับใหม่ผ่าน `PUT /:id/resubmission`
 
 อ่านข้อมูลโรงงานปัจจุบันก่อนเลือกจุดและส่งรายงาน:
 
@@ -55,11 +57,21 @@ curl --request POST \
   }'
 ```
 
+คำสั่งสำหรับตรวจความถูกต้อง ส่งแบบแจ้งผล หรืออนุมัติ ใช้ body เดียวกัน ระบบเลือกผลตามขั้นปัจจุบัน ให้โหลดรายละเอียดเพื่อยืนยันขั้นก่อนเรียก และบันทึกแบบแจ้งผลก่อนใช้คำสั่งที่ขั้น `RESULT_NOTICE`
+
+```bash
+curl --request POST \
+  --url '<BASE_URL>/api/v1/bod-cod-deviation-reports/<REPORT_ID>/workflow-actions' \
+  --header 'Authorization: Bearer <ACCESS_TOKEN>' \
+  --header 'Content-Type: application/json' \
+  --data '{"action":"APPROVE"}'
+```
+
 ## กติกาการทำงาน
 
 ### กติกาการยื่นรายงานและเลขครั้งรายปี
 
-- สร้างรายงานใหม่ได้เมื่อมีสิทธิ์ที่ใช้งานจริง `bod_cod_errors:view` ร่วมกับ `bod_cod_errors:edit` โดยไม่จำกัด role; ข้อมูลต้องอยู่ภายใต้ scope ทั้งสองสิทธิ์ และ `OWN_FACTORY` จำกัดเฉพาะโรงงานที่บัญชีได้รับมอบหมาย
+- สร้างรายงานใหม่ได้เมื่อมีสิทธิ์ที่ใช้งานจริง `bod_cod_errors:view` ร่วมกับ `bod_cod_errors:edit` และข้อมูลอยู่ภายใต้ scope ทั้งสองสิทธิ์ `OWN_FACTORY` จำกัดเฉพาะโรงงานที่บัญชีได้รับมอบหมาย และการสร้างรายงาน `CENTRAL` อยู่ภายใต้ [ข้อกำหนด role](#สิทธิ์การพิจารณา)
 - `reportRoundNo` คือครึ่งปี `1` (ม.ค.-มิ.ย.) หรือ `2` (ก.ค.-ธ.ค.) และ `reportYear` คือปี พ.ศ. ปัจจุบันตาม `Asia/Bangkok`; backend ตรวจเวลาหลังรอ lock ก่อนบันทึก ไม่รับการสร้างย้อนหลังหรือข้ามรอบ
 - ต้องระบุ `connectedMeasurementPointId` หรือ `pointCode` ที่ระบุจุดปัจจุบันได้เพียงจุดเดียว จุดต้องเป็นของโรงงานที่เลือกและมีพารามิเตอร์ที่รายงาน หากส่งทั้งสอง field ต้องตรงกัน; รองรับพารามิเตอร์จุดที่เก็บเป็น code (`BOD`/`COD`) หรือชื่อรวมหน่วย (`BOD (mg/l)`/`COD (mg/l)`) โดย request ยังคงส่ง code
 - จุดเดียวกัน + พารามิเตอร์เดียวกัน + ปีเดียวกันมีคำขอค้างได้หนึ่งฉบับ โดย `APPROVED`, `REJECTED`, `CANCELLED` เป็นสถานะสิ้นสุด; `REVISION_REQUESTED` ยังเป็นคำขอค้าง การตรวจและสร้างทำภายใน transaction ที่ serialize การยื่นของจุดเดียวกัน
@@ -70,26 +82,26 @@ curl --request POST \
 
 ### สิทธิ์การพิจารณา
 
-Backend API ใช้สิทธิ์อนุมัติรายเมนูและ scope ล่าสุดโดยไม่ติด role หรือ userType; การเปิดอ่าน API ต้องมี view ตาม contract เดิมและไม่เติม view จาก approve อัตโนมัติ รอบนี้ไม่ได้แก้ปุ่มหรือข้อจำกัด role ใน frontend ดู [สัญญาและข้อจำกัด UI](../permissions/README.md#สิทธิ์อนุมัติแยกรายเมนู)
-
-ทุก mutation ต้องมีสิทธิ์ที่ใช้งานจริง `view` ร่วมกับ `edit` หรือ `approve` ตามงาน และผ่าน data scope ทั้งสองสิทธิ์; หาก action เป็น binary grant (`scope: null`) ให้ใช้ scope ของ `view` โดยไม่ขยายพื้นที่ การเพิ่มหรือถอนสิทธิ์รายคนมีผลโดยไม่ถูกจำกัดด้วย role ของผู้ใช้
+ทุก mutation ต้องมีสิทธิ์ที่ใช้งานจริง `view` ร่วมกับ `edit` หรือ `approve` ตามงาน และผ่าน data scope ทั้งสองสิทธิ์ ถ้า action เป็น binary grant (`scope: null`) ให้ใช้ scope ของ `view` ภายในพื้นที่เดิม สองเส้นทางทำงานตาม `approvalTrack` ของรายงาน ส่วนกลางใช้เงื่อนไข role เพิ่มตามตาราง [สิทธิ์อนุมัติแยกรายเมนู](../permissions/README.md#สิทธิ์อนุมัติแยกรายเมนู)
 
 | งาน | Permission และเงื่อนไข |
 | --- | --- |
-| `APPROVE`, `REQUEST_REVISION` | `bod_cod_errors:approve`; current step ต้องเป็น `PENDING` และชนิดขั้นตรงกับสถานะรายงาน |
-| บันทึกแบบแจ้งผลผ่าน `POST`/`PUT /:id/result-notice` | `bod_cod_errors:approve`; `WAITING_RESULT_NOTICE` และขั้น `RESULT_NOTICE` / `PENDING` |
-| `REJECT` | `bod_cod_errors:approve`; ไม่จำกัดสถานะหรือ current step |
-| `CANCEL` | `bod_cod_errors:edit` scope `OWN_FACTORY`; โรงงานอยู่ในรายการที่ได้รับมอบหมาย และสถานะไม่ใช่ `APPROVED`/`CANCELLED` |
+| `APPROVE`, `REQUEST_REVISION` | `bod_cod_errors:approve` และ current step `PENDING` ตรงกับสถานะรายงาน ที่ขั้นอนุมัติสุดท้ายของ `CENTRAL` ต้องเป็น `kpm_director` ส่วน `APPROVE` จากขั้น `RESULT_NOTICE` ของ `CENTRAL` ต้องมีแบบแจ้งผลที่บันทึกแล้ว |
+| `POST`/`PUT /:id/result-notice` | `bod_cod_errors:approve` และสถานะ `WAITING_RESULT_NOTICE` ที่ขั้น `RESULT_NOTICE` / `PENDING` |
+| `REJECT` | `bod_cod_errors:approve` ใช้ได้ทุกสถานะตามสิทธิ์และ scope ที่กำหนด ที่ `WAITING_APPROVAL` ของ `CENTRAL` ต้องเป็น `kpm_director` และมีขั้น `APPROVER` / `PENDING` ที่ระบบกำหนดให้ ผอ.กฝม. |
+| `CANCEL` | `bod_cod_errors:edit` scope `OWN_FACTORY` โรงงานอยู่ในรายการที่ได้รับมอบหมาย และสถานะไม่ใช่ `APPROVED`/`CANCELLED` |
 
-`roleCode` ของขั้น เช่น `INSPECTOR`, `RESULT_NOTICE`, `REVIEWER`, `APPROVER` ยังคงระบุลำดับงาน แต่ไม่จำกัด role ของผู้ดำเนินการ; ผู้ที่ได้รับ `approve` สามารถทำขั้นปัจจุบันได้ รวมถึงเมื่อ scope เป็น `OWN_FACTORY` โดยยังต้องผ่านตัวกรองโรงงานที่ได้รับมอบหมาย Detail คืน `allowedActions` ตามสิทธิ์และ scope ของแต่ละงานจริง ผู้มีเฉพาะ `view` ได้ `[]`
+สำหรับ `CENTRAL` ผู้มี role `kwp_director` เปิดรายการและรายละเอียดได้ตาม `view` scope ส่วนการสร้าง การส่งฉบับแก้ไข การยกเลิก การใช้ `/workflow-actions` และการบันทึก `/result-notice` ตอบ `403 FORBIDDEN` เมื่อรายงานหรือจุดอยู่ใน scope แม้บัญชีมี custom `edit` หรือ `approve` ขั้นอนุมัติสุดท้ายใช้ `kpm_director` ซึ่งต้องผ่านสิทธิ์และ scope ทั้งสองเช่นเดียวกัน
 
-`REJECT` ใช้ `bod_cod_errors:view` + `bod_cod_errors:approve` ภายใต้ scope ทั้งสองสิทธิ์ ปฏิเสธได้ทุกสถานะ รวม `DRAFT`, `APPROVED`, `REJECTED` และ `CANCELLED` โดยไม่ต้องมี current step
+สำหรับ `REGIONAL` API พิจารณา effective permission, scope และเงื่อนไขของขั้นตามกติกาเดิม `REJECT` ใช้ได้ทุกสถานะโดยไม่ต้องมี current step กติกา `REJECT` นี้ใช้กับสถานะอื่นของ `CENTRAL` สำหรับผู้ที่ผ่านสิทธิ์และกฎของสายงานด้วย หากยังพบ `WAITING_REVIEW` ของ `CENTRAL` ระบบให้เปิดอ่านและส่งต่อผู้ดูแลตรวจข้อมูลค้าง
+
+รายละเอียดและผลการบันทึกคืน `allowedActions` ตามสิทธิ์ ขอบเขต และกฎของขั้นปัจจุบัน ผู้มีเพียง `view` ได้ `[]` ใน `WAITING_RESULT_NOTICE` การมี `APPROVE` อนุญาตให้เปิดแบบแจ้งผลเพื่อบันทึก เมื่อเป็น `CENTRAL` และส่งอนุมัติก่อนบันทึก API ตอบ `409 CONFLICT` โดยคงขั้นเดิม
 
 ### ยกเลิกคำขอ
 
 `POST /api/v1/bod-cod-deviation-reports/:id/cancel` ไม่รับ request body (`id` เป็น positive integer) ใช้ Bearer token และ `bod_cod_errors:view` + `bod_cod_errors:edit`
 
-ผู้ที่ได้รับ `edit` scope `OWN_FACTORY` ยกเลิกรายงานของโรงงานที่บัญชีได้รับมอบหมายได้ทุกสถานะยกเว้น `APPROVED`/`CANCELLED` รวมถึง `REJECTED` โดยไม่จำกัด role; ตรวจสถานะซ้ำหลัง lock ร่วมกับ workflow/resubmit/result-notice และบันทึก event `CANCEL` ใน transaction เดียวกัน ไม่ลบรายงานหรือประวัติเดิม
+ผู้ที่ได้รับ `edit` scope `OWN_FACTORY` ยกเลิกรายงานของโรงงานที่บัญชีได้รับมอบหมายได้ทุกสถานะยกเว้น `APPROVED`/`CANCELLED` รวมถึง `REJECTED` การยกเลิกรายงาน `CENTRAL` ต้องผ่านข้อกำหนด role ด้วย ระบบตรวจสถานะซ้ำหลัง lock ร่วมกับ workflow/resubmit/result-notice และบันทึก event `CANCEL` ใน transaction เดียวกันโดยเก็บรายงานกับประวัติเดิม
 
 ```json
 {
@@ -393,7 +405,7 @@ Create สำเร็จตอบ `201 Created`, ส่ง `Location: /api/v1/b
 }
 ```
 
-Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_errors:edit` scope `OWN_FACTORY` สำหรับโรงงานที่บัญชีได้รับมอบหมาย และรายงานเป็น `REVISION_REQUESTED` โดยไม่จำกัด role; identity ได้แก่โรงงาน เลขทะเบียน จุดตรวจวัด ปี รอบ และ parameter ต้องตรงกับรายงานเดิม
+Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_errors:edit` scope `OWN_FACTORY` สำหรับโรงงานที่บัญชีได้รับมอบหมาย และรายงานเป็น `REVISION_REQUESTED` โรงงาน เลขทะเบียน จุดตรวจวัด ปี รอบ และ parameter ต้องตรงกับรายงานเดิม สำหรับ `CENTRAL` ต้องผ่านข้อกำหนด role และส่ง `provinceName` เดิมที่เก็บกับรายงานด้วย เมื่อจังหวัดต่างจากเดิม backend ตอบ `409 CONFLICT` และใส่ `provinceName` ใน `error.details.fields` ให้โหลดรายละเอียดแล้วใช้จังหวัดจากรายงานเดิม
 
 ### รายละเอียดรายงาน
 
@@ -405,6 +417,9 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
 
 | Field | Type | ความหมาย |
 | --- | --- | --- |
+| `steps[].stepNo` | integer | ลำดับของขั้นในรายงานฉบับนั้น รายงาน `CENTRAL` ใหม่มีขั้นอนุมัติลำดับ 3 งานเดิมที่ย้ายอาจใช้ลำดับ 4 |
+| `steps[].roleCode` | string | ประเภทของขั้น ใช้ร่วมกับ `roleLabel` และ `isCurrent` เมื่อแสดงผู้ทำงานและประวัติ |
+| `steps[].roleLabel` | string | ชื่อตำแหน่งและหน้าที่ของขั้น สำหรับ `CENTRAL` ใช้ค่าที่บันทึกไว้ในรายงานฉบับนั้น |
 | `steps[].actorUserId` | integer \| null | รหัสผู้ดำเนินการของขั้นตอนนั้น |
 | `steps[].actorName` | string \| null | ชื่อผู้อนุมัติหรือผู้ดำเนินการของขั้นตอนนั้น ใช้ชื่อที่บันทึกไว้ก่อน หากว่างจะอ่านคำนำหน้า ชื่อ และนามสกุลจาก `users` ตาม `actorUserId`; trim แต่ละส่วนและเชื่อมด้วยช่องว่าง หากไม่มีชื่อใช้ `username` |
 | `steps[].status` | string | สถานะขั้นตอน เช่น `APPROVED`, `PENDING` หรือ `WAITING` |
@@ -492,7 +507,7 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
 
 ### Workflow action
 
-`POST /api/v1/bod-cod-deviation-reports/:id/workflow-actions`:
+`POST /api/v1/bod-cod-deviation-reports/:id/workflow-actions` เปลี่ยนขั้นหรือสถานะตามคำสั่งของผู้ใช้
 
 `id` เป็น path parameter ชนิด positive integer
 
@@ -504,11 +519,39 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
 
 ```json
 {
-  "action": "REJECT"
+  "action": "APPROVE"
 }
 ```
 
-สำเร็จตอบ `200 OK` ด้วย workflow response shape เดียวกับ create; client ต้องใช้ `allowedActions` ล่าสุดแทนการอนุมาน action จาก `statusCode` เพียงอย่างเดียว
+สำเร็จตอบ `200 OK` ด้วย workflow response shape เดียวกับ create ตัวอย่างย่อของผลหลังเจ้าหน้าที่ส่วนกลางส่งแบบแจ้งผลที่บันทึกแล้ว
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": 9,
+    "reportNo": "E-07-0001/2569",
+    "reportSequenceNo": 1,
+    "approvalTrack": "CENTRAL",
+    "statusCode": "WAITING_APPROVAL",
+    "currentStep": {
+      "id": 93,
+      "stepNo": 3,
+      "roleCode": "APPROVER",
+      "roleLabel": "ผอ.กฝม. (อนุมัติ)",
+      "status": "PENDING",
+      "actorUserId": null,
+      "actorName": null,
+      "isCurrent": true
+    },
+    "allowedActions": []
+  }
+}
+```
+
+ผลของ `allowedActions` เป็นของบัญชีที่ส่งคำสั่ง เมื่อ ผอ.กฝม. เปิดรายละเอียดด้วยบัญชีที่มีสิทธิ์และอยู่ใน scope จะได้รับคำสั่งของขั้นอนุมัติ เมื่ออนุมัติสำเร็จจะได้ `statusCode: "APPROVED"` และ `currentStep: null`
+
+ถ้าส่ง `APPROVE` ที่ขั้น `RESULT_NOTICE` ของ `CENTRAL` ก่อนบันทึกแบบแจ้งผล จะได้ `409 CONFLICT` พร้อม `error.details.reason: "RESULT_NOTICE_REQUIRED"` ให้คงข้อมูลในฟอร์ม บันทึกแบบแจ้งผล แล้วส่งอนุมัติใหม่หลังตรวจขั้นล่าสุด สำหรับ `409` จากขั้นที่เปลี่ยนไป ให้โหลดรายละเอียดใหม่ก่อนให้ผู้ใช้ดำเนินการต่อ
 
 `REJECT` เปลี่ยน `statusCode` เป็น `REJECTED`, ปิด current step และเพิ่มประวัติผู้ดำเนินการพร้อมเหตุผลเมื่อส่งมา โดยคง `reportNo`, `reportSequenceNo`, ผลอนุมัติที่เสร็จแล้ว และประวัติเดิม หากไม่มี current step จะบันทึก event ระดับรายงานโดยไม่สร้างหรือแก้ขั้นอนุมัติ ผู้มีสิทธิ์ยังเรียก `REJECT` ซ้ำได้
 
@@ -516,7 +559,7 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
 
 `POST` และ `PUT /api/v1/bod-cod-deviation-reports/:id/result-notice` เป็น upsert alias ที่มี behavior เดียวกัน และบันทึกได้เฉพาะ current step `RESULT_NOTICE`
 
-อนุญาตผู้ที่มี `bod_cod_errors:view` + `bod_cod_errors:approve` และผ่าน data scope ทั้งสองสิทธิ์ รวมถึง `OWN_FACTORY` โดยไม่จำกัด role; รายงานต้องอยู่สถานะ `WAITING_RESULT_NOTICE` และ current step เป็น `RESULT_NOTICE` / `PENDING` การบันทึกไม่เปลี่ยนขั้น workflow และสิทธิ์ workflow action เป็นไปตามตารางข้างต้น
+ต้องมี `bod_cod_errors:view` + `bod_cod_errors:approve` และผ่าน data scope ทั้งสองสิทธิ์ รวมถึง `OWN_FACTORY` รายงานต้องอยู่สถานะ `WAITING_RESULT_NOTICE` และ current step เป็น `RESULT_NOTICE` / `PENDING` สำหรับ `CENTRAL` ผู้มี role `kwp_director` บันทึกไม่ได้ การบันทึกคงขั้นเดิม และใช้ `POST /:id/workflow-actions` เพื่อส่งอนุมัติหลังบันทึกสำเร็จ
 
 `id` เป็น path parameter ชนิด positive integer
 
@@ -544,13 +587,27 @@ Response `200 OK` เป็น workflow response และเพิ่ม `resul
 
 ## สถานะและ workflow
 
-สถานะที่ API อาจคืนหรือรับเป็น filter:
+สถานะที่ API อาจคืนหรือรับเป็น filter
 
 `DRAFT`, `SUBMITTED`, `REVISED_PENDING_REVIEW`, `WAITING_RESULT_NOTICE`, `WAITING_REVIEW`, `WAITING_APPROVAL`, `APPROVED`, `REJECTED`, `REVISION_REQUESTED`, `CANCELLED`
 
-`approvalTrack` เป็น `CENTRAL` หรือ `REGIONAL`; steps ใช้ role `INSPECTOR`, `RESULT_NOTICE`, `REVIEWER`, `APPROVER` และ step status `PENDING`, `WAITING`, `APPROVED`, `REJECTED`, `REVISION_REQUESTED`
+`approvalTrack` เป็น `CENTRAL` หรือ `REGIONAL` ขั้นตอนใช้ `roleCode` และสถานะขั้นเป็น `PENDING`, `WAITING`, `APPROVED`, `REJECTED` หรือ `REVISION_REQUESTED`
 
-`allowedActions` อาจมี `CANCEL`, `APPROVE`, `REQUEST_REVISION`, `REJECT` ตามสิทธิ์ที่ใช้งานจริงและ data scope ของแต่ละ action โดยไม่จำกัด role; `REJECT` ไม่ผูกสถานะหรือ current step ส่วน action อื่นยังใช้ข้อกำหนด workflow เดิม ใช้ route `/cancel` สำหรับ `CANCEL` ผู้มีเพียงสิทธิ์ดูไม่ได้รับ action และการถอน `approve` ทำให้ action ที่ใช้สิทธิ์นั้นหายไป
+| การดำเนินการ | ขั้นที่ดำเนินการ | `CENTRAL` | `REGIONAL` |
+| --- | --- | --- | --- |
+| ผู้ประกอบการยื่นรายงาน | เริ่มที่ `INSPECTOR` | `SUBMITTED` | `SUBMITTED` |
+| เจ้าหน้าที่ตรวจความถูกต้อง | `INSPECTOR` | `WAITING_RESULT_NOTICE` | `WAITING_RESULT_NOTICE` |
+| เจ้าหน้าที่บันทึกแบบแจ้งผลแล้วส่งอนุมัติ | `RESULT_NOTICE` | `WAITING_APPROVAL` | `WAITING_APPROVAL` |
+| ผู้อำนวยการอนุมัติ | `APPROVER` | `APPROVED` โดย ผอ.กฝม. (`kpm_director`) | `APPROVED` โดย ผอ.ศูนย์ฯ ตามสายงานภูมิภาค |
+
+`WAITING_REVIEW` และ `REVIEWER` รองรับข้อมูลและตัวกรองย้อนหลัง สายงานส่วนกลางใหม่มีขั้น `INSPECTOR` → `RESULT_NOTICE` → `APPROVER` รายงานส่วนกลางเดิมที่ยังเปิดอยู่และมีแบบแจ้งผลพร้อมส่งจะเข้าคิวอนุมัติของ ผอ.กฝม. ถ้ารายงานเดิมค้างในขั้นทบทวนหรืออนุมัติและขาดแบบแจ้งผล จะกลับไป `WAITING_RESULT_NOTICE` เพื่อให้เจ้าหน้าที่บันทึกและส่งต่อ รายงานที่สิ้นสุดแล้วคงผลและหลักฐานเดิม ประวัติการทบทวนที่บันทึกไว้ในรายงานค้างยังอ่านได้โดยขั้น `REVIEWER` เป็นประวัติ
+
+### การเชื่อมต่อ Frontend
+
+- ใช้ `approvalTrack` ของรายงานเพื่อเลือกสายงาน ใช้ `currentStep`, `roleCode`, `roleLabel` และ `allowedActions` จากรายละเอียดล่าสุดเพื่อเปิดปุ่มและส่งคำสั่ง ขั้นอนุมัติส่วนกลางอาจอยู่ลำดับ 3 หรือ 4 ตามที่มาของรายงาน `CANCEL` เรียกผ่าน `/cancel` แยกต่างหาก
+- คิว `WAITING_APPROVAL` ส่วนกลางแสดงให้ ผอ.กฝม. ตามสิทธิ์ของบัญชี ปุ่มส่งแบบแจ้งผลกับปุ่มอนุมัติใช้ชื่อและข้อความยืนยันตามขั้นจริง จุดแจ้งงานบน Sidebar ใช้ [กติกา Menu Badge](../../shared/menu-badges/README.md#สถานะงานคำขอ)
+- ตัวอย่างแบบแจ้งผลและ PDF ส่วนกลางใช้ผู้ตรวจสอบและ ผอ.กฝม. เป็นผู้อนุมัติ อ่านชื่อตำแหน่งจาก `steps[].roleLabel` และชื่อผู้ดำเนินการจาก `steps[].actorName` ของขั้นที่เสร็จแล้ว สำหรับรายงานเดิมให้แสดงตำแหน่งผู้ทบทวนและผู้อนุมัติตามขั้นที่บันทึกจริง
+- ก่อนเปิดใช้ ให้ประสานการเปลี่ยน Backend, migration และ Frontend ในรอบเดียวกัน เพราะหน้าเดิมรอ `WAITING_REVIEW` สำหรับ ผอ.กฝม. และจะเปิดปุ่มอนุมัติส่วนกลางจาก `WAITING_APPROVAL` ไม่ได้ ตรวจคิว ปุ่ม การส่งคำสั่ง และ PDF ทั้งสองสายหลังเปลี่ยนเวอร์ชัน
 
 ## Errors
 
@@ -572,14 +629,36 @@ Error envelope:
 | `400` | `BAD_REQUEST` | ไม่มีไฟล์, ไฟล์ไม่รองรับ, จังหวัดไม่ตรงข้อมูลโรงงาน หรือหา region สำหรับออกเลขไม่ได้ | โหลดข้อมูลโรงงานใหม่หรือแก้ไฟล์/ข้อมูล |
 | `400` | `UPLOAD_ERROR` | เกินข้อจำกัด multer เช่นไฟล์ใหญ่กว่า 5 MB | เลือกไฟล์ใหม่ |
 | `401` | `UNAUTHORIZED` | token ขาด หมดอายุ หรือไม่ถูกต้อง | login ใหม่ |
-| `403` | `FORBIDDEN` | ไม่มี permission ของ action หรือเรียก cancel/resubmit โดยไม่มี `edit` scope `OWN_FACTORY` | ซ่อน action และแจ้งเรื่องสิทธิ์ |
-| `404` | `NOT_FOUND` | ไม่พบรายงานภายใต้ data scope | กลับหน้ารายการ |
-| `409` | `CONFLICT` | รอบ/สถานะ/current step ไม่อนุญาต, identity ตอน resubmit เปลี่ยน หรือ sequence ของ region+ปีถึง `9999` | โหลดรายละเอียดล่าสุด; overflow ต้องติดต่อผู้ดูแล |
+| `403` | `FORBIDDEN` | ไม่มี permission หรือ role ที่ทำ action ในสายงานนั้นได้ หรือเรียก cancel/resubmit โดยไม่มี `edit` scope `OWN_FACTORY` | ซ่อน action และแจ้งเรื่องสิทธิ์ |
+| `404` | `NOT_FOUND` | ไม่พบรายงานใน scope ที่ใช้กับการอ่านหรือ action | กลับหน้ารายการ |
+| `409` | `CONFLICT` | รอบ/สถานะ/current step ไม่อนุญาต, ส่งแบบแจ้งผล `CENTRAL` ก่อนบันทึก, identity ตอน resubmit เปลี่ยน หรือ sequence ของ region+ปีถึง `9999` | โหลดรายละเอียดล่าสุด ถ้าได้ `RESULT_NOTICE_REQUIRED` ให้บันทึกแบบแจ้งผล ถ้า sequence เต็มให้ติดต่อผู้ดูแล |
 
 ## Business Flow And Explanations
 
 - [เลขรายงาน BOD/COD แยกตามภาคและปี](../../../evidence/bod-cod-deviation-reports/request-numbering.tdd.md)
 - [Shared API index](../../shared/README.md)
+
+### ตรวจข้อมูลและเปิดใช้สายอนุมัติส่วนกลาง
+
+ก่อนรัน migration ให้สำรองฐานข้อมูลและตรวจรายงานค้างที่ `approval_track = CENTRAL` เทียบจังหวัดที่บันทึกกับ `provinces.region` ตรวจแก้งานที่จับคู่จังหวัดไม่ได้หรืออยู่ภายนอก `ภาคกลาง` กับผู้ดูแลข้อมูลก่อนเปิดใช้ เพื่อให้ ผอ.กฝม. รับงานตาม scope ที่กำหนด การย้ายคิวใช้สายงานที่บันทึกไว้ในรายงาน
+
+ใช้คำสั่งอ่านข้อมูลนี้เพื่อตรวจจำนวนงานค้างที่ต้องตรวจเขตพื้นที่ก่อนเปิดใช้
+
+```sql
+SELECT r.province_name, p.region, r.status, COUNT_BIG(*) AS report_count
+FROM dbo.bod_cod_deviation_reports AS r
+LEFT JOIN dbo.provinces AS p ON p.name_th = r.province_name
+WHERE r.approval_track = 'CENTRAL'
+  AND r.deleted_at IS NULL
+  AND r.status IN (
+    'DRAFT', 'SUBMITTED', 'REVISED_PENDING_REVIEW', 'WAITING_RESULT_NOTICE',
+    'WAITING_REVIEW', 'WAITING_APPROVAL', 'REVISION_REQUESTED'
+  )
+  AND (p.region IS NULL OR p.region <> N'ภาคกลาง')
+GROUP BY r.province_name, p.region, r.status;
+```
+
+ในช่วงเปลี่ยนเวอร์ชัน ให้หยุดการเขียนรายงานจาก backend เดิมระหว่างรัน migration `0160` แล้วเริ่ม backend ใหม่พร้อมหน้าเว็บที่รองรับคิว `WAITING_APPROVAL` ตรวจรายงานค้างทั้งกรณีที่มีและขาดแบบแจ้งผล บัญชีตัวแทนทั้งสองสายงาน และ OpenAPI ที่ `/api/v1/openapi.json` หลัง deploy ที่ได้รับอนุญาต
 
 ## Backend Maintainer Map
 
@@ -590,6 +669,9 @@ Error envelope:
 | Validators | [`bod-cod-deviation-reports.validator.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-deviation-reports.validator.ts) |
 | Public types | [`bod-cod-deviation-reports.types.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-deviation-reports.types.ts) |
 | Repository | [`bod-cod-deviation-reports.repository.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-deviation-reports.repository.ts) |
+| Runtime OpenAPI | [`poms.openapi.ts`](../../../../../backend/src/modules/api-docs/poms.openapi.ts) |
+| Migration สายอนุมัติส่วนกลาง | [`0160_switch_bod_cod_central_final_approval.ts`](../../../../../backend/src/db/migrations/0160_switch_bod_cod_central_final_approval.ts) |
+| เทสสายอนุมัติส่วนกลาง | [HTTP workflow](../../../../../backend/tests/unit/bod-cod-central-approval.api.test.ts), [Migration](../../../../../backend/tests/unit/bod-cod-central-approval.migration.test.ts) |
 | Submission policy | [`bod-cod-report-submission-policy.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-report-submission-policy.ts) |
 | Annual sequence migration | [`0124_add_bod_cod_annual_report_sequence.ts`](../../../../../backend/src/db/migrations/0124_add_bod_cod_annual_report_sequence.ts) |
 | Regression tests | [`bod-cod-report-submission-policy.test.ts`](../../../../../backend/tests/unit/bod-cod-report-submission-policy.test.ts), [`bod-cod-cancellation.repository.test.ts`](../../../../../backend/tests/unit/bod-cod-cancellation.repository.test.ts), [`bod-cod-rejection.repository.test.ts`](../../../../../backend/tests/unit/bod-cod-rejection.repository.test.ts) |

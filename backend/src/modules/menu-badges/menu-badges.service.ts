@@ -10,7 +10,6 @@ import { chatRepository } from '../chat/chat.repository';
 import { getChatAccess } from '../chat/chat.access';
 import type { MenuBadges } from './menu-badges.types';
 
-const directors = new Set(['kpm_director', 'center_director', 'kwp_director']);
 const bangkokDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Bangkok',
   year: 'numeric',
@@ -32,7 +31,6 @@ export const menuBadgesService = {
     const admin = user.roles.includes('admin');
     const operator = user.userType === 'operator';
     const officer = user.userType === 'officer' || admin;
-    const director = !admin && user.roles.some((role) => directors.has(role));
     const canView = (menu: keyof MenuBadges) => permissions[menu]?.view === true;
     const canSeeRequest = (menu: keyof MenuBadges) =>
       canView(menu) && (operator || (officer && permissions[menu]?.approve === true));
@@ -41,6 +39,32 @@ export const menuBadgesService = {
       scope: user.scopeDetails?.[permission] ?? user.scopes[permission],
       regionalAccess: user.regionalAccess,
     });
+    const bodCodBadge = () => {
+      if (!canSeeRequest('bod_cod_errors')) return false;
+      const viewAccess = access('bod_cod_errors:view');
+      if (!operator && !admin) {
+        if (user.roles.includes('kwp_director')) return false;
+        const centralDirector = user.roles.includes('kpm_director');
+        if (centralDirector || user.roles.includes('center_director')) {
+          const scope = access('bod_cod_errors:approve').scope;
+          const approveScope =
+            scope === null || (typeof scope === 'object' && scope.scope === null)
+              ? viewAccess.scope
+              : scope;
+          return bodCodDeviationReportsRepository.hasReportsInStatuses(
+            ['WAITING_APPROVAL'],
+            { ...viewAccess, approveScope },
+            centralDirector ? 'CENTRAL' : 'REGIONAL',
+          );
+        }
+      }
+      return bodCodDeviationReportsRepository.hasReportsInStatuses(
+        operator
+          ? ['REVISION_REQUESTED']
+          : ['SUBMITTED', 'REVISED_PENDING_REVIEW', 'WAITING_RESULT_NOTICE'],
+        viewAccess,
+      );
+    };
 
     const [
       factories,
@@ -77,16 +101,7 @@ export const menuBadgesService = {
             access('kwp_forms:view'),
           )
         : false,
-      canSeeRequest('bod_cod_errors')
-        ? bodCodDeviationReportsRepository.hasReportsInStatuses(
-            operator
-              ? ['REVISION_REQUESTED']
-              : director
-                ? ['WAITING_REVIEW', 'WAITING_APPROVAL']
-                : ['SUBMITTED', 'REVISED_PENDING_REVIEW', 'WAITING_RESULT_NOTICE'],
-            access('bod_cod_errors:view'),
-          )
-        : false,
+      bodCodBadge(),
       !operator && canView('eligible_factories') && permissions.eligible_factories?.approve === true
         ? eligibleFactoriesRepository.hasPendingAddRequests(access('eligible_factories:view'))
         : false,
