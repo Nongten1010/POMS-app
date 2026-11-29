@@ -10,10 +10,11 @@ const canViewMenu = runInNewContext(
   { publicMenuValues: new Set(['home']), menuPermissionMap: { 'bod-cod-report': 'bod_cod_errors', forms: 'kwp_forms' } },
 )
 
-test('BOD/COD maintenance access requires admin and existing view permission', () => {
+test('BOD/COD menu access follows view permission for every role', () => {
   const permissions = { bod_cod_errors: { view: true }, kwp_forms: { view: true } }
   for (const roles of [[], ['factory_operator'], ['officer'], ['director']]) {
-    assert.equal(canViewMenu('bod-cod-report', permissions, roles), false)
+    assert.equal(canViewMenu('bod-cod-report', permissions, roles), true)
+    assert.equal(canViewMenu('bod-cod-report', {}, roles), false)
   }
   assert.equal(canViewMenu('bod-cod-report', permissions, ['officer', 'admin']), true)
   assert.equal(canViewMenu('bod-cod-report', {}, ['admin']), false)
@@ -21,9 +22,8 @@ test('BOD/COD maintenance access requires admin and existing view permission', (
   assert.equal(canViewMenu('home', {}, []), true)
 })
 
-test('sidebar exposes maintenance label and disables non-admin navigation', () => {
-  assert.match(sidebar, /value: 'bod-cod-report',\s+adminOnly: true,\s+secondary: 'อยู่ระหว่างการปรับปรุง'/)
-  assert.match(sidebar, /disabled=\{isDisabled\}/)
-  assert.match(sidebar, /if \(isDisabled\) return/)
-  assert.match(app, /isAdmin=\{roleCodes.includes\('admin'\)\}/)
+test('sidebar has no maintenance restriction and retains BOD/COD view permission', () => {
+  assert.match(sidebar, /value: 'bod-cod-report',\s+permissionKey: 'bod_cod_errors'/)
+  assert.doesNotMatch(sidebar, /อยู่ระหว่างการปรับปรุง|adminOnly|isDisabled/)
+  assert.doesNotMatch(app, /isAdmin=\{roleCodes.includes\('admin'\)\}/)
 })
