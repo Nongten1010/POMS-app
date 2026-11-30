@@ -13,6 +13,7 @@ import {
   TARGET_OPERATOR_EXTERNAL_ID,
   buildFactoryAccessGrant,
   config,
+  grantTargetOperatorFactoryAccess,
   up,
 } from '../../src/db/migrations/0073_grant_operator_demo_factory_access';
 
@@ -152,6 +153,28 @@ describe('0073_grant_operator_demo_factory_access', () => {
       `Factory ${TARGET_FACTORY_FID} was not found in the DIW factory source`,
     );
     expect(raw).not.toHaveBeenCalled();
+  });
+
+  it.each(['1021', null])('restores login access with eligible province %s', async (provinceId) => {
+    const sourceQuery = {
+      where: jest.fn().mockReturnThis(),
+      timeout: jest.fn().mockReturnThis(),
+      first: jest.fn().mockResolvedValue({
+        FID: TARGET_FACTORY_FID,
+        FNAME: 'โรงงานตัวอย่าง',
+        PROV: 12,
+      } as never),
+    };
+    mockFactorySourceDb.mockReturnValue(sourceQuery);
+    const raw = jest.fn().mockResolvedValue(undefined as never);
+
+    await grantTargetOperatorFactoryAccess({ raw } as never, 77, { provinceId });
+
+    expect(sourceQuery.first.mock.calls[0]).not.toContain('PROV');
+    const [sql, bindings] = raw.mock.calls[0] as unknown as [string, unknown[]];
+    expect(sql).toContain('INSERT INTO user_factory_access');
+    expect(sql).not.toContain('eligible_factories');
+    expect(bindings[4]).toBe(provinceId);
   });
 
   it.each([

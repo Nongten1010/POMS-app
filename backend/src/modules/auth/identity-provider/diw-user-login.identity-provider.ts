@@ -1,7 +1,3 @@
-import {
-  resolveFactorySourceProvinces,
-  factoryProvinceUnavailable,
-} from '../../../shared/services/factory-source-provinces';
 import { recordAuthDecision } from '../auth-login-diagnostics';
 import {
   IdentityProvider,
@@ -84,8 +80,6 @@ interface DiwFactory {
   code?: unknown;
   FNAME?: unknown;
   fname?: unknown;
-  PROVINCE_ID?: unknown;
-  province_id?: unknown;
   SYSTEM_ID?: unknown;
   system_id?: unknown;
   VERIFY_STATUS?: unknown;
@@ -151,14 +145,6 @@ export class DiwUserLoginIdentityProvider implements IdentityProvider {
     recordAuthDecision('diw', profile ? 'diw_authenticated' : 'diw_rejected', {
       userType: 'operator',
     });
-    if (!profile) return null;
-    const factories = profile.juristics.flatMap((juristic) => juristic.factories);
-    const provinces = await resolveFactorySourceProvinces(factories.map((factory) => factory.fid));
-    for (const factory of factories) {
-      const province = provinces.get(factory.fid);
-      if (!province) throw factoryProvinceUnavailable();
-      factory.province_id = province.provinceId;
-    }
     return profile;
   }
 
@@ -351,7 +337,7 @@ function parseFactories(value: unknown): ExternalOperatorProfile['juristics'][nu
         fid,
         code,
         name,
-        province_id: toStringValue(factory.PROVINCE_ID) ?? toStringValue(factory.province_id) ?? '',
+        province_id: null,
         system_id: toNumberValue(factory.SYSTEM_ID ?? factory.system_id),
         verify_status: toNumberValue(factory.VERIFY_STATUS ?? factory.verify_status) ?? 0,
         authorize_start: normalizeDiwDate(factory.AUTHORIZE_START ?? factory.authorize_start),

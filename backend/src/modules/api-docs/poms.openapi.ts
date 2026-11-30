@@ -450,6 +450,14 @@ const loginExample = {
   password: examplePasswordPlaceholder,
 };
 
+const authFactoryProvinceReadError = errorResponse(
+  'อ่านข้อมูลจังหวัดโรงงานจากฐานข้อมูล POMS ไม่สำเร็จ',
+  {
+    success: false,
+    error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred' },
+  },
+);
+
 const localUsernameDescription =
   'username ของ provider local ต้องไม่ซ้ำกับบัญชีที่ยังไม่ถูก soft-delete รวมบัญชี inactive/suspended; ใช้ชื่อเดิมซ้ำได้หลังบัญชีเดิมถูก soft-delete แล้วเท่านั้น';
 const userIdentityConflictDescription = `${localUsernameDescription}; provider อื่นยังสงวน account key รวมบัญชีที่ soft-delete แล้ว; ตอบ 409 CONFLICT ทั้งเมื่อตรวจพบก่อนบันทึกและเมื่อบันทึกชนกัน โดยไม่แก้ไขบัญชีที่ครองชื่ออยู่`;
@@ -1545,7 +1553,42 @@ const componentSchemas: Record<string, OpenApiObject> = {
         type: 'object',
         additionalProperties: true,
         required: ['permissionMode'],
-        properties: { permissionMode: schemaRef('PermissionMode') },
+        properties: {
+          permissionMode: schemaRef('PermissionMode'),
+          provinceId: {
+            ...nullableStringSchema(8),
+            description: 'รหัสจังหวัดจากโปรไฟล์เจ้าหน้าที่ ผู้ประกอบการได้ null',
+          },
+          ownedFactoryIds: {
+            type: 'array',
+            items: { type: 'string' },
+            uniqueItems: true,
+            description: 'FID ของโรงงานตามสิทธิ์ปัจจุบัน คืนเฉพาะ operator persona',
+            example: ['10100000000001', '10100000000002'],
+          },
+          ownedFactories: {
+            type: 'array',
+            description:
+              'คืนเฉพาะ operator persona หนึ่งรายการต่อ FID ใน ownedFactoryIds รวมโรงงานที่ผูกสิทธิ์เพิ่มเติม คืน [] เมื่อไม่มีโรงงาน',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['fid', 'provinceId'],
+              properties: {
+                fid: { type: 'string', description: 'FID เดียวกับรายการใน ownedFactoryIds' },
+                provinceId: {
+                  ...nullableStringSchema(8),
+                  description:
+                    'รหัส provinces.id จากโรงงานเข้าข่ายที่ยังใช้งานอยู่ หรือ null เมื่อไม่พบโรงงานเข้าข่ายหรือยืนยันจังหวัดไม่ได้',
+                },
+              },
+            },
+            example: [
+              { fid: '10100000000001', provinceId: '1021' },
+              { fid: '10100000000002', provinceId: null },
+            ],
+          },
+        },
       },
       permissions: schemaRef('AuthPermissionGroups'),
     },
@@ -5804,7 +5847,7 @@ const extraPaths: Record<string, OpenApiObject> = {
         'ไป provider ที่ตั้งค่าไว้เฉพาะเมื่อไม่พบ local identity; accountType=poms หรือ provider=local ยังคง local-only. ' +
         'บัญชี i_industry ที่ sync ไว้ต้องยืนยัน DIW ใหม่ทุกครั้ง. DIW HTTP 200 ที่ status=false ยังคืน 401; ' +
         'ไม่เรียก NEXT API แทน DIW. ส่ง X-Request-Id ที่ backend สร้างให้ใช้ติดตาม safe auth logs. ' +
-        'ก่อน sync โรงงานผู้ประกอบการ อ่านจังหวัดจริงจาก diw.fac_import.PROV ด้วย FID และ map กับ province master; ไม่ใช้จังหวัดจาก login หรือค่าเริ่มต้นกรุงเทพมหานคร. หากไม่พบ FID/จังหวัด, ข้อมูลกำกวม หรือต้นทางใช้ไม่ได้ คืน 503 FACTORY_PROVINCE_UNAVAILABLE โดยไม่ sync ข้อมูลหรือออก token',
+        'operator persona คืนจังหวัดรายโรงงานใน user.ownedFactories จากรายการเข้าข่ายปัจจุบัน จับคู่ FID กับเลขทะเบียนใหม่หรือ source_factory_id ของข้อมูลเดิม แล้วเทียบกับตาราง provinces. เมื่อไม่พบหรือยืนยันจังหวัดไม่ได้ คืน provinceId=null สำหรับโรงงานนั้นพร้อม 200. การ sync คงค่าจังหวัดของแถว factories ที่มีอยู่ และตั้งจังหวัดตามผลค้นหาสำหรับโรงงาน DIW ที่สร้างใหม่',
       requestBody: jsonRequestBody(schemaRef('LoginRequest'), loginExample),
       successSchema: schemaRef('AuthSessionResponse'),
       extraResponses: {
@@ -5829,14 +5872,8 @@ const extraPaths: Record<string, OpenApiObject> = {
             },
           },
         },
-        '503': errorResponse('ยืนยันจังหวัดโรงงานจากฐานต้นทาง กรอ. ไม่ได้; ลองใหม่ภายหลัง', {
-          success: false,
-          error: {
-            code: 'FACTORY_PROVINCE_UNAVAILABLE',
-            message: 'Factory province could not be verified with DIW. Please try again later.',
-          },
-        }),
         '429': { $ref: '#/components/responses/TooManyRequests' },
+        '500': authFactoryProvinceReadError,
       },
     }),
   },
@@ -5846,8 +5883,10 @@ const extraPaths: Record<string, OpenApiObject> = {
       summary: 'Current user profile',
       operationId: 'getCurrentUser',
       description:
-        'คืน profile, permissionMode และสิทธิ์ล่าสุดจากฐานข้อมูล; token เดิมมีผลสิทธิ์ใหม่ตั้งแต่คำขอถัดไป โดยคง persona ที่เลือกไว้สำหรับ citizen/operator. custom legacy edit/approve ที่บันทึก scope null ใช้ scope และ qualifiers ของ saved view ของ resource เดียวกันเท่านั้น ไม่ fallback role หรือ profile; ถ้า view ถูก deny ไม่มี scope ที่ใช้ได้ หรือขาด region/province/estate qualifier ให้ไม่มี action นั้น; data-scoped view/search/export/direct_connect ที่ scope null หรือไม่ถูกต้องไม่ให้สิทธิ์',
+        'คืน profile, permissionMode และสิทธิ์ล่าสุดจากฐานข้อมูล; token เดิมมีผลสิทธิ์ใหม่ตั้งแต่คำขอถัดไป โดยคง persona ที่เลือกไว้สำหรับ citizen/operator. custom legacy edit/approve ที่บันทึก scope null ใช้ scope และ qualifiers ของ saved view ของ resource เดียวกันเท่านั้น ไม่ fallback role หรือ profile; ถ้า view ถูก deny ไม่มี scope ที่ใช้ได้ หรือขาด region/province/estate qualifier ให้ไม่มี action นั้น; data-scoped view/search/export/direct_connect ที่ scope null หรือไม่ถูกต้องไม่ให้สิทธิ์. ' +
+        'operator persona อ่านจังหวัดรายโรงงานจากรายการเข้าข่ายปัจจุบันและคืน user.ownedFactories ตามกติกาเดียวกับ login',
       successSchema: schemaRef('AuthSessionResponse'),
+      extraResponses: { '500': authFactoryProvinceReadError },
     }),
   },
   '/laws': {

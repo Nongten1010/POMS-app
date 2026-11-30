@@ -18,6 +18,8 @@ import {
   factoryAccessReadTable,
 } from '../../shared/utils/factory-access-query';
 import { grantTargetOperatorFactoryAccess } from '../../db/migrations/0073_grant_operator_demo_factory_access';
+import { resolveEligibleFactoryProvinceIds } from './operator-factory-provinces';
+
 export interface UserRow {
   id: number;
   external_id: string;
@@ -479,22 +481,18 @@ export const authRepository = {
     return Boolean(row);
   },
 
-  async getOperatorFactories(userId: number): Promise<
-    Array<{
-      juristic_id: string | null;
-      juristic_name_th: string;
-      juristic_name_en: string | null;
-      fid: string;
-      code: string;
-      name: string;
-      province_id: string;
-      system_id: number | null;
-      verify_status: number;
-      authorize_start: string | null;
-      authorize_end: string | null;
-    }>
-  > {
-    return buildOperatorFactoriesQuery(userId);
+  async getOperatorFactories(
+    userId: number,
+  ): Promise<Array<OperatorFactoryRow & { province_id: string | null }>> {
+    const factories = await buildOperatorFactoriesQuery(userId);
+    const provinces = await resolveEligibleFactoryProvinceIds(
+      db,
+      factories.map((factory) => factory.fid.trim()),
+    );
+    return factories.map((factory) => ({
+      ...factory,
+      province_id: provinces.get(factory.fid.trim()) ?? null,
+    }));
   },
 
   updateLastLogin(userId: number, trx?: Knex.Transaction): Promise<number> {
@@ -505,7 +503,22 @@ export const authRepository = {
   },
 };
 
-function buildOperatorFactoriesQuery(userId: number) {
+interface OperatorFactoryRow {
+  juristic_id: string | null;
+  juristic_name_th: string;
+  juristic_name_en: string | null;
+  fid: string;
+  code: string;
+  name: string;
+  system_id: number | null;
+  verify_status: number;
+  authorize_start: string | null;
+  authorize_end: string | null;
+}
+
+function buildOperatorFactoriesQuery(
+  userId: number,
+): Knex.QueryBuilder<OperatorFactoryRow, OperatorFactoryRow[]> {
   const eligibleFid = env.ELIGIBLE_OPERATOR_ACCESS_ENABLED
     ? db('eligible_factories as aef')
         .select('aef.factory_registration_no_new')
@@ -518,8 +531,7 @@ function buildOperatorFactoriesQuery(userId: number) {
         .orderBy('aef.id')
         .limit(1)
     : null;
-  return db
-    .from(factoryAccessReadTable('factories'))
+  return db<OperatorFactoryRow>(factoryAccessReadTable('factories'))
     [env.ELIGIBLE_OPERATOR_ACCESS_ENABLED ? 'leftJoin' : 'join'](
       'juristics',
       'factories.juristic_id',
@@ -537,7 +549,6 @@ function buildOperatorFactoriesQuery(userId: number) {
         : 'factories.fid as fid',
       'factories.code as code',
       'factories.name as name',
-      'factories.province_id as province_id',
       'factories.system_id as system_id',
       'factories.verify_status as verify_status',
       'factories.authorize_start as authorize_start',
@@ -742,7 +753,12 @@ async function syncExternalOperatorProfileWithTrx(
     await upsertUserJuristicAccess(trx, userId, juristicId);
 
     for (const factory of juristic.factories) {
-      await upsertExternalFactory(trx, juristicId, factory);
+      await upsertExternalFactory(
+        trx,
+        juristicId,
+        factory,
+        profile.identity_provider === 'i_industry',
+      );
     }
   }
 
@@ -782,7 +798,10 @@ export async function syncManualOperatorFactoryAccess(
   for (const fid of factoryFids) {
     const factory = await trx('factories').where({ fid }).whereNull('deleted_at').first('id');
     if (!factory) {
-      await grantTargetOperatorFactoryAccess(trx, userId);
+      const provinces = await resolveEligibleFactoryProvinceIds(trx, [fid]);
+      await grantTargetOperatorFactoryAccess(trx, userId, {
+        provinceId: provinces.get(fid) ?? null,
+      });
       continue;
     }
 
@@ -803,13 +822,13 @@ async function upsertExternalFactory(
   trx: Knex.Transaction,
   juristicId: number,
   factory: ExternalOperatorFactory,
+  useEligibleProvince: boolean,
 ): Promise<void> {
   const existing = await trx('factories').where({ fid: factory.fid }).first('id');
   const payload = {
     code: factory.code,
     name: factory.name,
     juristic_id: juristicId,
-    province_id: factory.province_id,
     system_id: factory.system_id,
     verify_status: factory.verify_status,
     authorize_start: factory.authorize_start,
@@ -826,10 +845,15 @@ async function upsertExternalFactory(
     return;
   }
 
+  const fid = factory.fid.trim();
+  const provinceId = useEligibleProvince
+    ? ((await resolveEligibleFactoryProvinceIds(trx, [fid])).get(fid) ?? null)
+    : factory.province_id;
   try {
     await trx('factories').insert({
       fid: factory.fid,
       ...payload,
+      province_id: provinceId,
     });
   } catch (error) {
     if (!isSqlServerUniqueKeyViolation(error)) throw error;

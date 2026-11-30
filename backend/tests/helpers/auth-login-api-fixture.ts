@@ -37,7 +37,11 @@ export async function createAuthLoginApiFixture(
         { role_id: 1, permission_id: 1, scope: 'OWN_FACTORY' },
         { role_id: 2, permission_id: 1, scope: 'ALL' },
       ],
-      provinces: [{ id: '1000', name_th: 'กรุงเทพมหานคร' }],
+      provinces: [
+        { id: '1000', name_th: 'กรุงเทพมหานคร' },
+        { id: '1021', name_th: 'ระยอง' },
+        { id: '1074', name_th: 'สมุทรสาคร' },
+      ],
     },
     {
       users: ['last_login_at', 'last_synced_at', 'updated_at'],
@@ -68,6 +72,13 @@ export async function createAuthLoginApiFixture(
         'is_active',
         'deleted_at',
         'updated_at',
+      ],
+      eligible_factories: [
+        'id',
+        'factory_registration_no_new',
+        'source_factory_id',
+        'province_name',
+        'deleted_at',
       ],
       user_juristics: ['user_id', 'juristic_id', 'revoked_at'],
       user_factory_access: ['user_id', 'factory_id', 'revoked_at'],
