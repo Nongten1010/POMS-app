@@ -3697,14 +3697,14 @@ function TextInputField({ label, value, onChange, placeholder }) {
   )
 }
 
-function OptionSelectField({ label, value, options, onChange, defaultOption }) {
+function OptionSelectField({ label, value, options, onChange, defaultOption, hiddenOptions = [] }) {
   return (
     <TextField select label={label} size="small" value={value} onChange={(event) => onChange(event.target.value)} fullWidth>
       <MenuItem value="">
         <em>ไม่ระบุ</em>
       </MenuItem>
       {options.map((option) => (
-        <MenuItem key={option} value={option}>
+        <MenuItem key={option} value={option} disabled={hiddenOptions.includes(option)} sx={hiddenOptions.includes(option) ? { display: 'none' } : undefined}>
           {option}{option === defaultOption ? ' (default)' : ''}
         </MenuItem>
       ))}
@@ -5356,6 +5356,7 @@ function ConnectionSettingsDialog({ open, context, accessToken, onClose, onSaved
                       label={`อุปกรณ์ (Connection) ${index + 1}`}
                       value={form.type}
                       options={connectionTypeOptions}
+                      hiddenOptions={['Serial ASCII']}
                       defaultOption=""
                       onChange={(nextType) =>
                         updateConnectionForm(form.id, {
