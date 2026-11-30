@@ -2248,6 +2248,7 @@ function FactoryBottomSheet({ factory, accessToken = '', permissions, open, onCl
   const [measurementStatisticThresholds, setMeasurementStatisticThresholds] = useState({})
   const [measurementStatisticRows, setMeasurementStatisticRows] = useState([])
   const [measurementStatisticError, setMeasurementStatisticError] = useState('')
+  const [measurementStatisticLoading, setMeasurementStatisticLoading] = useState(false)
   const canExportStatistics = canExportDashboardStatistics(permissions)
   const statisticSystemOptions = useMemo(() => getStatisticSystemOptions(factory), [factory])
   const activeStatisticSystem = statisticSystemOptions.includes(selectedStatisticSystem)
@@ -2327,6 +2328,12 @@ function FactoryBottomSheet({ factory, accessToken = '', permissions, open, onCl
     let isActive = true
     const date = selectedDate.format('YYYY-MM-DD')
 
+    queueMicrotask(() => {
+      if (isActive) {
+        setMeasurementStatisticLoading(true)
+        setMeasurementStatisticError('')
+      }
+    })
     fetch(getConnectedMeasurementPointApiUrl(activeStatisticPoint, 'measurement-statistics', { date }), {
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -2354,6 +2361,9 @@ function FactoryBottomSheet({ factory, accessToken = '', permissions, open, onCl
           setMeasurementStatisticRows([])
           setMeasurementStatisticError(error instanceof Error ? error.message : 'โหลดสถิติข้อมูลไม่สำเร็จ')
         }
+      })
+      .finally(() => {
+        if (isActive) setMeasurementStatisticLoading(false)
       })
 
     return () => {
@@ -2501,6 +2511,7 @@ function FactoryBottomSheet({ factory, accessToken = '', permissions, open, onCl
               rows={statisticRows}
               parameters={activeStatisticParameters}
               error={measurementStatisticError}
+              loading={measurementStatisticLoading}
               canExport={canExportStatistics}
               onExport={() => setExportDialogOpen(true)}
               onViewMinutes={(row) => setMinuteContext({
@@ -3127,6 +3138,7 @@ function CalendarStatusPickerLayout(props) {
 }
 
 function FactoryStatisticPanel({
+  loading = false,
   onViewMinutes,
   selectedDate,
   onDateChange,
@@ -3235,7 +3247,7 @@ function FactoryStatisticPanel({
         ))}
       </Tabs>
 
-      <TableContainer sx={{ overflowX: 'auto' }}>
+      <TableContainer sx={{ overflowX: 'auto' }} aria-busy={loading}>
         <Table size="small" sx={{ minWidth: 760, ...borderedTableSx }}>
           <TableHead>
             <TableRow>
@@ -3260,7 +3272,13 @@ function FactoryStatisticPanel({
             </TableRow>
           </TableHead>
           <TableBody>
-            {rows.length > 0 ? rows.map((row) => (
+            {loading ? (
+              <TableRow>
+                <TableCell colSpan={parameters.length + 1} align="center" sx={{ height: 180 }}>
+                  <CircularProgress size={32} aria-label="กำลังโหลดข้อมูลสถิติ" />
+                </TableCell>
+              </TableRow>
+            ) : rows.length > 0 ? rows.map((row) => (
               <TableRow key={`${row.date}-${row.time}`}>
                 <TableCell
                   sx={{
