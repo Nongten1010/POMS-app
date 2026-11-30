@@ -14,6 +14,7 @@ import { createApp } from '../../src/app';
 import { db } from '../../src/config/database';
 import { env } from '../../src/config/env';
 import { logger } from '../../src/config/logger';
+import { resolveFactorySourceProvinces } from '../../src/shared/services/factory-source-provinces';
 import { verifyAccessToken } from '../../src/shared/utils/jwt';
 import type { KnexSqliteFixture } from '../helpers/knex-sqlite-fixture';
 import { createAuthLoginApiFixture } from '../helpers/auth-login-api-fixture';
@@ -22,10 +23,9 @@ jest.mock('../../src/shared/services/factory-source-provinces', () => ({
   ...jest.requireActual<typeof import('../../src/shared/services/factory-source-provinces')>(
     '../../src/shared/services/factory-source-provinces',
   ),
-  resolveFactorySourceProvinces: jest.fn(
-    async (ids: string[]) =>
-      new Map(ids.map((id) => [id, { provinceId: '1000', provinceName: 'กรุงเทพมหานคร' }])),
-  ),
+  resolveFactorySourceProvinces: jest.fn(async () => {
+    throw new Error('Login must not query Fac60k for factory provinces');
+  }),
 }));
 
 const syntheticUsername = '1111111111111';
@@ -57,6 +57,7 @@ describe('POST /api/v1/auth/login local identity precedence', () => {
   beforeEach(async () => {
     authLogs.length = 0;
     logger.on('data', captureLog);
+    jest.mocked(resolveFactorySourceProvinces).mockClear();
     upstream.mockReset();
     upstream.mockImplementation(
       async () =>
@@ -215,6 +216,72 @@ describe('POST /api/v1/auth/login local identity precedence', () => {
     expect(second.body.user.ownedFactoryIds).toEqual(['FACTORY-TEST-1']);
   });
 
+  it('returns eligible provinces and nulls for a mixed account while preserving saved factory provinces', async () => {
+    fixture.execute('DELETE FROM user_roles');
+    fixture.execute('DELETE FROM users');
+    fixture.execute(`INSERT INTO juristics (id, juristic_id, name_th)
+      VALUES (1, 'SYNTHETIC-JURISTIC', 'กิจการสมมติ')`);
+    fixture.execute(`INSERT INTO factories (fid, code, name, juristic_id, province_id)
+      VALUES ('FACTORY-TEST-1', 'REG-TEST-1', 'โรงงานเดิม 1', 1, '1000'),
+             ('FACTORY-TEST-2', 'REG-TEST-2', 'โรงงานเดิม 2', 1, '1000')`);
+    fixture.execute(`INSERT INTO eligible_factories
+      (factory_registration_no_new, source_factory_id, province_name, deleted_at)
+      VALUES ('FACTORY-TEST-1', NULL, 'ระยอง', NULL),
+             ('OTHER-REGISTRATION', 'FACTORY-TEST-1', 'สมุทรสาคร', NULL),
+             ('FACTORY-TEST-2', NULL, 'ระยอง', '2026-01-01T00:00:00.000Z'),
+             ('LEGACY-REGISTRATION', 'FACTORY-TEST-3', 'สมุทรสาคร', NULL),
+             ('AMBIGUOUS-REGISTRATION-1', 'FACTORY-TEST-5', 'ระยอง', NULL),
+             ('AMBIGUOUS-REGISTRATION-2', 'FACTORY-TEST-5', 'สมุทรสาคร', NULL)`);
+    const factoryIds = [
+      'FACTORY-TEST-1',
+      'FACTORY-TEST-2',
+      'FACTORY-TEST-3',
+      'FACTORY-TEST-4',
+      'FACTORY-TEST-5',
+    ];
+    upstream.mockImplementation(async () => successfulDiwResponse(factoryIds));
+
+    const response = await login(externalPassword);
+
+    const ownedFactories = [
+      { fid: 'FACTORY-TEST-1', provinceId: '1021' },
+      { fid: 'FACTORY-TEST-2', provinceId: null },
+      { fid: 'FACTORY-TEST-3', provinceId: '1074' },
+      { fid: 'FACTORY-TEST-4', provinceId: null },
+      { fid: 'FACTORY-TEST-5', provinceId: null },
+    ];
+    expect(response.status).toBe(200);
+    expect(response.body.user).toMatchObject({
+      provinceId: null,
+      ownedFactoryIds: expect.arrayContaining(factoryIds),
+      ownedFactories: expect.arrayContaining(ownedFactories),
+    });
+    expect(response.body.user.ownedFactoryIds).toHaveLength(factoryIds.length);
+    expect(response.body.user.ownedFactories).toHaveLength(ownedFactories.length);
+    expect(
+      await db('factories').whereIn('fid', factoryIds).orderBy('fid').select('fid', 'province_id'),
+    ).toEqual([
+      { fid: 'FACTORY-TEST-1', province_id: '1000' },
+      { fid: 'FACTORY-TEST-2', province_id: '1000' },
+      { fid: 'FACTORY-TEST-3', province_id: '1074' },
+      { fid: 'FACTORY-TEST-4', province_id: null },
+      { fid: 'FACTORY-TEST-5', province_id: null },
+    ]);
+
+    const me = await request(createApp())
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${response.body.accessToken}`);
+
+    expect(me.status).toBe(200);
+    expect(me.body.user).toMatchObject({
+      provinceId: null,
+      ownedFactoryIds: expect.arrayContaining(factoryIds),
+      ownedFactories: expect.arrayContaining(ownedFactories),
+    });
+    expect(me.body.user.ownedFactories).toHaveLength(ownedFactories.length);
+    expect(resolveFactorySourceProvinces).not.toHaveBeenCalled();
+  });
+
   it('keeps an explicit local-only login local when that account is absent', async () => {
     fixture.execute('DELETE FROM users');
 
@@ -272,7 +339,7 @@ describe('POST /api/v1/auth/login local identity precedence', () => {
   });
 });
 
-function successfulDiwResponse() {
+function successfulDiwResponse(factoryIds = ['FACTORY-TEST-1']) {
   return new Response(
     JSON.stringify([
       {
@@ -285,14 +352,12 @@ function successfulDiwResponse() {
           {
             JuristicID: 'SYNTHETIC-JURISTIC',
             JuristicNameTh: 'กิจการสมมติ',
-            FactoryList: [
-              {
-                FID: 'FACTORY-TEST-1',
-                CODE: 'REG-TEST-1',
-                FNAME: 'โรงงานสมมติ',
-                PROVINCE_ID: '1000',
-              },
-            ],
+            FactoryList: factoryIds.map((fid, index) => ({
+              FID: fid,
+              CODE: `REG-TEST-${index + 1}`,
+              FNAME: 'โรงงานสมมติ',
+              PROVINCE_ID: '1000',
+            })),
           },
         ],
       },

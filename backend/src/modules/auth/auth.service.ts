@@ -21,6 +21,7 @@ import type {
   MeResponse,
   OfficerProfileDTO,
   OperatorProfileDTO,
+  OwnedFactoryDTO,
   UserSummary,
 } from './auth.types';
 
@@ -495,10 +496,10 @@ async function buildOperatorProfile(userId: number): Promise<OperatorProfileDTO>
   const factories = await authRepository.getOperatorFactories(userId);
   const juristicsMap = new Map<string, OperatorProfileDTO['juristics'][number]>();
 
-  const additionalFactoryIds: string[] = [];
+  const additionalFactories: OwnedFactoryDTO[] = [];
   for (const factory of factories) {
     if (factory.juristic_id === null) {
-      additionalFactoryIds.push(factory.fid);
+      additionalFactories.push({ fid: factory.fid, provinceId: factory.province_id });
       continue;
     }
     const factoryDTO = {
@@ -530,7 +531,7 @@ async function buildOperatorProfile(userId: number): Promise<OperatorProfileDTO>
   }
 
   return {
-    ...(additionalFactoryIds.length ? { additionalFactoryIds } : {}),
+    ...(additionalFactories.length ? { additionalFactories } : {}),
     userCode: opProfile?.user_code ?? null,
     regisDate: opProfile?.regis_date ?? null,
     juristics: Array.from(juristicsMap.values()),
@@ -611,18 +612,16 @@ function toAuthUserDTO(
   const fullName = [joinNamePrefix(user.prenameTh, user.firstName), user.lastName]
     .filter(Boolean)
     .join(' ');
-  const operatorFields = operatorProfile
-    ? {
-        ownedFactoryIds: [
-          ...new Set([
-            ...operatorProfile.juristics.flatMap((juristic) =>
-              juristic.factories.map((factory) => factory.fid),
-            ),
-            ...(operatorProfile.additionalFactoryIds ?? []),
-          ]),
-        ],
-      }
-    : {};
+  const ownedFactories = new Map<string, OwnedFactoryDTO>();
+  if (operatorProfile) {
+    const factories = [
+      ...operatorProfile.juristics.flatMap((juristic) => juristic.factories),
+      ...(operatorProfile.additionalFactories ?? []),
+    ];
+    for (const { fid, provinceId } of factories) {
+      ownedFactories.set(fid, { fid, provinceId });
+    }
+  }
 
   return {
     accountType: user.identityProvider === 'local' ? 'poms' : 'api',
@@ -667,7 +666,12 @@ function toAuthUserDTO(
         }
       : null,
     ...(effectiveRegionalAccess ? { regionalAccess: effectiveRegionalAccess } : {}),
-    ...operatorFields,
+    ...(operatorProfile
+      ? {
+          ownedFactoryIds: [...ownedFactories.keys()],
+          ownedFactories: [...ownedFactories.values()],
+        }
+      : {}),
   };
 }
 

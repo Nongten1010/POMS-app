@@ -32,6 +32,11 @@ export interface UserSummary {
   statusLabel: 'ใช้งาน' | 'ระงับใช้งาน';
 }
 
+export interface OwnedFactoryDTO {
+  fid: string;
+  provinceId: string | null;
+}
+
 export interface AuthUserDTO {
   accountType: AccountType;
   userType: UserType;
@@ -69,6 +74,7 @@ export interface AuthUserDTO {
   } | null;
   regionalAccess?: RegionalAccessDTO;
   ownedFactoryIds?: string[];
+  ownedFactories?: OwnedFactoryDTO[];
 }
 
 export interface OfficerProfileDTO {
@@ -92,23 +98,23 @@ export interface OfficerProfileDTO {
 }
 
 export interface OperatorProfileDTO {
-  additionalFactoryIds?: string[];
+  additionalFactories?: OwnedFactoryDTO[];
   userCode: string | null;
   regisDate: string | null;
   juristics: Array<{
     juristicId: string;
     nameTh: string;
     nameEn: string | null;
-    factories: Array<{
-      fid: string;
-      code: string;
-      name: string;
-      provinceId: string;
-      systemId: number | null;
-      verifyStatus: number;
-      authorizeStart: string | null;
-      authorizeEnd: string | null;
-    }>;
+    factories: Array<
+      OwnedFactoryDTO & {
+        code: string;
+        name: string;
+        systemId: number | null;
+        verifyStatus: number;
+        authorizeStart: string | null;
+        authorizeEnd: string | null;
+      }
+    >;
   }>;
 }
 

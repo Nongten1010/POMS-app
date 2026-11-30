@@ -19,7 +19,7 @@ interface FactorySourceRow {
   FACREG: string | null;
   DISPFACREG: string | null;
   FNAME: string | null;
-  PROV: string | number | null;
+  PROV?: string | number | null;
   CLASS: string | null;
   OBJECT: string | null;
   FFLAG: string | number | null;
@@ -30,7 +30,7 @@ export interface FactoryAccessGrant {
   factoryFid: string;
   syntheticJuristicId: string;
   factoryName: string;
-  provinceId: string;
+  provinceId: string | null;
   oldRegistrationNo: string | null;
   factoryTypeSequence: string | null;
   businessActivity: string | null;
@@ -49,17 +49,30 @@ export async function up(knex: Knex): Promise<void> {
   await grantTargetOperatorFactoryAccess(knex, Number(operator.id));
 }
 
-export async function grantTargetOperatorFactoryAccess(knex: Knex, userId: number): Promise<void> {
+export async function grantTargetOperatorFactoryAccess(
+  knex: Knex,
+  userId: number,
+  loginProvince?: { provinceId: string | null },
+): Promise<void> {
   const source = await factorySourceDb<FactorySourceRow>(factorySourceTableName())
     .where('FID', TARGET_FACTORY_FID)
     .timeout(EXTERNAL_QUERY_TIMEOUT_MS)
-    .first('FID', 'FACREG', 'DISPFACREG', 'FNAME', 'PROV', 'CLASS', 'OBJECT', 'FFLAG');
+    .first(
+      'FID',
+      'FACREG',
+      'DISPFACREG',
+      'FNAME',
+      'CLASS',
+      'OBJECT',
+      'FFLAG',
+      ...(loginProvince ? [] : ['PROV']),
+    );
   if (!source) {
     throw new Error(`Factory ${TARGET_FACTORY_FID} was not found in the DIW factory source`);
   }
 
-  const grant = buildFactoryAccessGrant(userId, source);
-  await knex.raw(GRANT_FACTORY_ACCESS_SQL, grantBindings(grant));
+  const grant = buildFactoryAccessGrant(userId, source, loginProvince);
+  await knex.raw(grantFactoryAccessSql(!loginProvince), grantBindings(grant));
 }
 
 async function ensureUserFactoryAccessTable(knex: Knex): Promise<void> {
@@ -84,17 +97,20 @@ export async function down(_knex: Knex): Promise<void> {
 export function buildFactoryAccessGrant(
   userId: number,
   source: FactorySourceRow,
+  loginProvince?: { provinceId: string | null },
 ): FactoryAccessGrant {
   const fid = normalizedText(source.FID);
   const factoryName = normalizedText(source.FNAME);
-  const provinceId = toPomsProvinceId(source.PROV);
+  const provinceId = loginProvince
+    ? loginProvince.provinceId
+    : toPomsProvinceId(source.PROV ?? null);
   if (fid !== TARGET_FACTORY_FID) {
     throw new Error(`Unexpected factory source FID: ${fid ?? 'missing'}`);
   }
   if (!factoryName) {
     throw new Error(`Factory ${TARGET_FACTORY_FID} is missing FNAME in the DIW factory source`);
   }
-  if (!provinceId) {
+  if (!loginProvince && !provinceId) {
     throw new Error(`Factory ${TARGET_FACTORY_FID} has an invalid province code`);
   }
 
@@ -157,7 +173,8 @@ function normalizedText(value: string | number | null | undefined): string | nul
   return text || null;
 }
 
-const GRANT_FACTORY_ACCESS_SQL = `
+function grantFactoryAccessSql(syncEligible: boolean): string {
+  return `
 DECLARE @user_id BIGINT = ?;
 DECLARE @factory_fid VARCHAR(20) = ?;
 DECLARE @synthetic_juristic_id VARCHAR(13) = ?;
@@ -167,16 +184,22 @@ DECLARE @old_registration_no NVARCHAR(64) = ?;
 DECLARE @factory_type_sequence NVARCHAR(128) = ?;
 DECLARE @business_activity NVARCHAR(MAX) = ?;
 DECLARE @operation_status NVARCHAR(64) = ?;
-DECLARE @province_name NVARCHAR(128);
 DECLARE @juristic_db_id BIGINT;
 DECLARE @factory_db_id BIGINT;
 
+${
+  syncEligible
+    ? `
+DECLARE @province_name NVARCHAR(128);
 SELECT @province_name = name_th
 FROM provinces
 WHERE id = @province_id;
 
 IF @province_name IS NULL
   THROW 51073, 'Target factory province is not provisioned in POMS', 1;
+`
+    : ''
+}
 
 SELECT TOP (1)
   @factory_db_id = id,
@@ -263,6 +286,9 @@ BEGIN
     AND deleted_at IS NOT NULL;
 END;
 
+${
+  syncEligible
+    ? `
 IF EXISTS (
   SELECT 1
   FROM eligible_factories
@@ -316,6 +342,10 @@ BEGIN
   );
 END;
 
+`
+    : ''
+}
+
 IF NOT EXISTS (
   SELECT 1
   FROM user_factory_access
@@ -327,3 +357,4 @@ BEGIN
   VALUES (@user_id, @factory_db_id);
 END;
 `;
+}

@@ -1337,7 +1337,7 @@ describe('authService login completion', () => {
     mockedAuthRepository.getOperatorFactories.mockResolvedValue([
       operatorFactoryRow('J-1', '10000000000017'),
       { ...operatorFactoryRow('', '10000000000017'), juristic_id: null },
-      { ...operatorFactoryRow('', '10000000000018'), juristic_id: null },
+      { ...operatorFactoryRow('', '10000000000018'), juristic_id: null, province_id: null },
     ]);
     mockedAuthRepository.getRolePermissions.mockResolvedValue({
       roles: ['factory_operator'],
@@ -1345,6 +1345,10 @@ describe('authService login completion', () => {
     });
     const result = await authService.completeLoginAsOperator(externalOperatorProfile());
     expect(result.user.ownedFactoryIds).toEqual(['10000000000017', '10000000000018']);
+    expect(result.user.ownedFactories).toEqual([
+      { fid: '10000000000017', provinceId: '1019' },
+      { fid: '10000000000018', provinceId: null },
+    ]);
   });
 
   it('returns owned factory ids for an operator login', async () => {

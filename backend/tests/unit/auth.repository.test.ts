@@ -180,17 +180,31 @@ describe('authRepository operator juristic sync', () => {
     expect(builders).toHaveLength(0);
   });
 
-  it('hydrates and grants the target factory when a production user logs in after migration', async () => {
-    const factoryBuilder = chainableBuilder({ first: async () => undefined });
-    const trx = jest.fn((table: string) => {
-      if (table === 'factories') return factoryBuilder;
-      throw new Error(`Unexpected table ${table}`);
-    }) as unknown as Knex.Transaction;
+  it.each(['1021', null])(
+    'hydrates and grants a missing direct factory with eligible province %s',
+    async (provinceId) => {
+      const factoryBuilder = chainableBuilder({ first: async () => undefined });
+      const eligibleBuilder = chainableBuilder({
+        select: async () =>
+          provinceId === null
+            ? []
+            : [{ factory_registration_no_new: '10120000325542', province_name: 'ระยอง' }],
+      });
+      const provinceBuilder = chainableBuilder({
+        select: async () => [{ id: provinceId, name_th: 'ระยอง' }],
+      });
+      const trx = jest.fn((table: string) => {
+        if (table === 'factories') return factoryBuilder;
+        if (table === 'eligible_factories') return eligibleBuilder;
+        if (table === 'provinces' && provinceId !== null) return provinceBuilder;
+        throw new Error(`Unexpected table ${table}`);
+      }) as unknown as Knex.Transaction;
 
-    await syncManualOperatorFactoryAccess(trx, 88, '3191000135709');
+      await syncManualOperatorFactoryAccess(trx, 88, '3191000135709');
 
-    expect(mockGrantTargetOperatorFactoryAccess).toHaveBeenCalledWith(trx, 88);
-  });
+      expect(mockGrantTargetOperatorFactoryAccess).toHaveBeenCalledWith(trx, 88, { provinceId });
+    },
+  );
 });
 
 describe('authRepository i-Industry shared identity provisioning', () => {
@@ -230,6 +244,7 @@ describe('authRepository i-Industry shared identity provisioning', () => {
       ['operator_profiles', [existingProfileLookup, profileInsert]],
       ['juristics', [existingJuristicLookup, juristicInsert, insertedJuristicLookup]],
       ['user_juristics', [existingAccessLookup, accessInsert]],
+      ['eligible_factories', [chainableBuilder({ select: async () => [] })]],
       ['factories', [existingFactoryLookup, factoryInsert]],
       ['roles', [roleLookup]],
       ['user_roles', [existingRoleLookup, roleInsert]],
@@ -268,6 +283,7 @@ describe('authRepository i-Industry shared identity provisioning', () => {
       expect.objectContaining({
         fid: profile.juristics[0].factories[0].fid,
         juristic_id: 501,
+        province_id: null,
       }),
     );
     expect(roleLookup.where).toHaveBeenCalledWith({ code: 'factory_operator' });
@@ -430,6 +446,7 @@ describe('authRepository i-Industry shared identity provisioning', () => {
         ],
       ],
       ['user_juristics', [existingAccessLookup, racingAccessInsert]],
+      ['eligible_factories', [chainableBuilder({ select: async () => [] })]],
       [
         'factories',
         [
@@ -450,6 +467,7 @@ describe('authRepository i-Industry shared identity provisioning', () => {
     expect(concurrentJuristicUpdate.update).toHaveBeenCalled();
     expect(racingAccessInsert.insert).toHaveBeenCalled();
     expect(concurrentFactoryUpdate.update).toHaveBeenCalled();
+    expect(concurrentFactoryUpdate.update.mock.calls[0]?.[0]).not.toHaveProperty('province_id');
     expect(racingRoleInsert.insert).toHaveBeenCalled();
     expect(result).toEqual(user);
   });
@@ -494,6 +512,7 @@ describe('authRepository i-Industry shared identity provisioning', () => {
     );
     expect(juristicUpdate.update).toHaveBeenCalled();
     expect(factoryUpdate.update).toHaveBeenCalled();
+    expect(factoryUpdate.update.mock.calls[0]?.[0]).not.toHaveProperty('province_id');
     expect(queues.get('user_juristics')).toHaveLength(0);
     expect(queues.get('user_roles')).toHaveLength(0);
     expect(result).toEqual(user);

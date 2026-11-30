@@ -59,7 +59,7 @@ export interface ExternalOperatorProfile {
       fid: string;
       code: string;
       name: string;
-      province_id: string;
+      province_id: string | null;
       system_id: number | null;
       verify_status: number;
       authorize_start: string | null;

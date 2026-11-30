@@ -57,13 +57,17 @@ Implementation: [officer-write-permission-policy.ts](../../../../../backend/src/
 | Field                  | Type          | Notes                                                  |
 | ---------------------- | ------------- | ------------------------------------------------------ |
 | `accessToken`          | `string`      | JWT สำหรับส่งเป็น Bearer token                         |
-| `user`                 | `object`      | ข้อมูลผู้ใช้, role และ factory IDs ที่เข้าถึงได้       |
+| `user`                 | `object`      | ข้อมูลผู้ใช้ บทบาท และโรงงานที่เข้าถึงได้              |
 | `user.accountType`     | `poms \| api` | External i-Industry account คืน `api`                                             |
 | `user.userType`        | `string`      | Effective persona ของ session; operator request อาจคืน `citizen` ตาม fallback rule |
 | `user.prenameTh`, `user.name.prenameTh` | `string \| null` | คำนำหน้าภาษาไทย; รองรับได้ถึง 64 ตัวอักษร รวมคำนำหน้าเจ้าหน้าที่แบบยาวจาก external identity provider |
 | `user.roleCodes`       | `string[]`    | `public_user` สำหรับ citizen หรือ `factory_operator` สำหรับ operator persona       |
 | `user.permissionMode` | `role_default` \| `custom` | โหมดที่ใช้คำนวณสิทธิ์ปัจจุบัน; ดู [โมเดลสิทธิ์รายคน](../../menus/permissions/README.md#approved-permission-model) |
+| `user.provinceId`      | `string \| null` | รหัสจังหวัดจากโปรไฟล์เจ้าหน้าที่ ผู้ประกอบการได้ `null` |
 | `user.ownedFactoryIds` | `string[]`    | มีเฉพาะ operator persona และคำนวณจากสิทธิ์โรงงานปัจจุบัน                           |
+| `user.ownedFactories`  | `object[]`    | มีเฉพาะ operator persona หนึ่งรายการต่อ FID ใน `ownedFactoryIds` รวมโรงงานที่ผูกสิทธิ์เพิ่มเติม คืน `[]` เมื่อไม่มีโรงงาน |
+| `user.ownedFactories[].fid` | `string` | FID เดียวกับรายการใน `ownedFactoryIds` |
+| `user.ownedFactories[].provinceId` | `string \| null` | รหัส `provinces.id` จากข้อมูลโรงงานเข้าข่ายปัจจุบัน คืน `null` เมื่อไม่พบโรงงานเข้าข่ายหรือยืนยันจังหวัดไม่ได้ |
 | `permissions`          | `object`      | Permission groups ของ persona เดียว พร้อม data scope                               |
 | `permissions.chat.ask` | `boolean` | ส่งเสมอทั้ง login และ `/auth/me`: `true` เมื่อมี effective `chat:ask`; `false` เมื่อไม่มีสิทธิ์ |
 
@@ -71,12 +75,18 @@ Implementation: [officer-write-permission-policy.ts](../../../../../backend/src/
 
 อายุ access token เป็นไปตาม `JWT_EXPIRES_IN` ของ environment ที่ออก token โดยไม่มี production-only cap เพิ่มเติม และ backend ยอมรับ token ที่ลายเซ็นถูกต้องจนถึงค่า `exp` ของ token นั้น การเปลี่ยน `JWT_EXPIRES_IN` มีผลกับ token ที่ออกใหม่เท่านั้น
 
+### จังหวัดรายโรงงาน
+
+ทั้ง login และ `/auth/me` ใช้จังหวัดจากรายการ `eligible_factories` ที่ยังไม่ถูกลบ โดยจับ FID กับ `factory_registration_no_new` ก่อน แล้วใช้ `source_factory_id` ของข้อมูลเดิมเมื่อไม่พบเลขทะเบียนใหม่ ระบบแปลงชื่อจังหวัดเป็น `provinces.id` และคืน `200` พร้อม `provinceId: null` สำหรับโรงงานที่ไม่มีรายการตรงกันหรือยืนยันจังหวัดไม่ได้ หากอ่านฐานข้อมูล POMS ไม่สำเร็จจะคืน `500 INTERNAL_ERROR`
+
+การซิงก์ตอนล็อกอินคง `factories.province_id` ของแถวที่มีอยู่ โรงงาน DIW ที่สร้างใหม่เก็บรหัสจังหวัดจากรายการเข้าข่ายเมื่อยืนยันได้ หรือเก็บ `null` กรณีกู้คืนสิทธิ์โรงงานที่กำหนดเฉพาะราย ระบบใช้ Fac60k ตรวจข้อมูลระบุตัวโรงงานและใช้กติกาจังหวัดเดียวกัน การตรวจสถานะสิทธิ์ที่ผูกเพิ่มเติมและการอ่านจังหวัดสำหรับยื่นคำขอเพิ่มโรงงานใช้กติกาของแต่ละขั้นตอน [สิทธิ์รายโรงงาน](../../menus/eligible-factories/operator-access.md) · [คำขอเพิ่มโรงงานเข้าข่าย](../../menus/eligible-factories/README.md)
+
 ### พฤติกรรมบัญชี i-Industry แบบหลาย persona
 
 บัญชีประชาชนและผู้ประกอบการใช้ credential ชุดเดียวกัน แต่ permission ของแต่ละ session แยกตาม `userType` ที่เลือก:
 
-1. เลือก `userType: "citizen"` จะได้ `user.userType: "citizen"`, `roleCodes: ["public_user"]`, ไม่มี `ownedFactoryIds` และไม่รับ permission จาก operator role แม้บัญชีนั้นเป็นเจ้าของนิติบุคคล
-2. เมื่อไม่มีสิทธิ์ผูกเพิ่มเติมที่ใช้ได้ เลือก `userType: "operator"` และ DIW ส่ง `juristics` อย่างน้อย 1 รายการ จะได้ `user.userType: "operator"` กับ `roleCodes: ["factory_operator"]`; นิติบุคคลที่มี `FactoryList: []` ยังนับว่าเป็นผู้ประกอบการ จึงอาจได้ `ownedFactoryIds: []`
+1. เลือก `userType: "citizen"` จะได้ `user.userType: "citizen"` และ `roleCodes: ["public_user"]` แม้บัญชีนั้นเป็นเจ้าของนิติบุคคล ฟิลด์ `ownedFactoryIds` และ `ownedFactories` มีเฉพาะ operator persona
+2. เมื่อไม่มีสิทธิ์ผูกเพิ่มเติมที่ใช้ได้ เลือก `userType: "operator"` และ DIW ส่ง `juristics` อย่างน้อย 1 รายการ จะได้ `user.userType: "operator"` กับ `roleCodes: ["factory_operator"]` นิติบุคคลที่มี `FactoryList: []` ยังนับว่าเป็นผู้ประกอบการ จึงอาจได้ `ownedFactoryIds: []` และ `ownedFactories: []`
 3. เลือก `userType: "operator"` แต่ DIW ส่ง `juristics: []` จะ fallback เป็น citizen persona และคืน `200 OK` พร้อม `public_user`; กรณีนี้ไม่คืน `401`
 4. Backend ใช้ provider identity แถวเดียวต่อ `identity_provider = i_industry` และเลขประชาชนเดียวกัน. Login แบบ citizen ไม่ downgrade หรือลบ operator profile/access เดิม; เมื่อภายหลังพบนิติบุคคล operator login สามารถ promote stored `user_type` เดิมได้โดยไม่สร้าง user ซ้ำ
 5. Token เก็บ persona ที่เลือกของ session นั้น `GET /auth/me` และ authenticated requests โหลดสิทธิ์ปัจจุบันจากฐานข้อมูลพร้อมคง persona ที่เซ็นไว้ จึงรองรับ citizen session และ operator session ของ account เดียวกันพร้อมกัน
@@ -152,7 +162,11 @@ Client เรียก `/auth/me` หลังแก้สิทธิ์หร�
     "permissionMode": "role_default",
     "isActive": true,
     "officerProfile": null,
-    "ownedFactoryIds": ["10100000000001"]
+    "ownedFactoryIds": ["10100000000001", "10100000000002"],
+    "ownedFactories": [
+      { "fid": "10100000000001", "provinceId": "1021" },
+      { "fid": "10100000000002", "provinceId": null }
+    ]
   },
   "permissions": {
     "factories": {
@@ -171,7 +185,7 @@ Client เรียก `/auth/me` หลังแก้สิทธิ์หร�
 | `400`       | `VALIDATION_ERROR` | Body ไม่ตรง schema หรือมี field ที่ไม่รองรับ                                 |
 | `401`       | `UNAUTHORIZED`     | Credential/identity ไม่ผ่าน, account inactive/deleted หรือ identity conflict |
 | `429`       | `RATE_LIMITED`     | เกิน `10` attempts ต่อ IP ภายใน `15` นาที                                    |
-| `500`       | `INTERNAL_ERROR`   | Provision/sync ล้มเหลวและ transaction ถูก rollback                           |
+| `500`       | `INTERNAL_ERROR`   | บันทึกข้อมูลบัญชีหรืออ่านข้อมูลผู้ใช้และโรงงานจากฐานข้อมูล POMS ไม่สำเร็จ       |
 
 ```json
 {
@@ -207,7 +221,11 @@ DIW ที่ตอบ HTTP `200` แต่ `status: false`/`"false"` ยัง�
     "username": "1111111111111",
     "roleCodes": ["factory_operator"],
     "permissionMode": "role_default",
-    "ownedFactoryIds": ["10100000000001"]
+    "ownedFactoryIds": ["10100000000001", "10100000000002"],
+    "ownedFactories": [
+      { "fid": "10100000000001", "provinceId": "1021" },
+      { "fid": "10100000000002", "provinceId": null }
+    ]
   },
   "permissions": {
     "factories": {
@@ -219,7 +237,7 @@ DIW ที่ตอบ HTTP `200` แต่ `status: false`/`"false"` ยัง�
 }
 ```
 
-ถ้า token ไม่ถูกต้องหรือหมดอายุ endpoint คืน `401 UNAUTHORIZED` ด้วย shared error envelope เดียวกัน
+ถ้า token ไม่ถูกต้องหรือหมดอายุ endpoint คืน `401 UNAUTHORIZED` ถ้าอ่านข้อมูลจากฐานข้อมูล POMS ไม่สำเร็จ endpoint คืน `500 INTERNAL_ERROR` ทั้งสองกรณีใช้ shared error envelope เดียวกับ login
 
 Endpoint นี้ตรวจว่า user row ยัง active และไม่ถูกลบ แล้วคืน role, `permissionMode` และ permission ล่าสุดจากฐานข้อมูล สำหรับ i-Industry account ยังคง persona citizen/operator ที่เซ็นไว้ใน session เพื่อไม่ให้ citizen token รับ operator actions จาก stored `users.user_type` Token ของ citizen และ operator สำหรับ `sub` เดียวกันจึงยังแยก persona กัน แต่การถอนสิทธิ์และข้อมูลขอบเขตโรงงานมีผลกับคำขอถัดไป
 
@@ -244,12 +262,7 @@ Log ชุดนี้จำกัด field เป็น `requestId`, `provider`
 - คำนำหน้า 64 ตัวอักษร: [migration 0135](../../../../../backend/src/db/migrations/0135_expand_user_prename.ts) และ [migration regression](../../../../../backend/tests/unit/user-prename-migration.test.ts)
 
 - [Login diagnostics](../../../../../backend/src/modules/auth/auth-login-diagnostics.ts)
-- Tests ผ่านขอบเขตจริง: [HTTP login กับฐานข้อมูลจำลอง](../../../../../backend/tests/unit/auth.login-routing.api.test.ts), [DIW HTTP และ safe logs](../../../../../backend/tests/unit/diw-login.diagnostics.test.ts)
+- จังหวัดรายโรงงานและการคงค่าเดิมใน `factories` [migration 0161](../../../../../backend/src/db/migrations/0161_allow_missing_factory_province.ts) · [ทดสอบบัญชีที่มีโรงงานทั้งสองแบบผ่าน HTTP](../../../../../backend/tests/unit/auth.login-routing.api.test.ts)
+- Tests ผ่านขอบเขตจริง: [DIW HTTP และ safe logs](../../../../../backend/tests/unit/diw-login.diagnostics.test.ts)
 - Tests: [route persona](../../../../../backend/tests/unit/auth.login-personas.route.test.ts), [service](../../../../../backend/tests/unit/auth.service.test.ts), [repository](../../../../../backend/tests/unit/auth.repository.test.ts), [provider](../../../../../backend/tests/unit/diw-user-login.identity-provider.test.ts)
 - Tests สำหรับ Chat: [เปรียบเทียบ login, me และรายละเอียดผู้ใช้](../../../../../backend/tests/unit/auth.chat-ask-response.test.ts), [OpenAPI contract](../../../../../backend/tests/unit/auth.chat-ask.openapi.test.ts)
-
-## จังหวัดโรงงานจากทะเบียนต้นทาง
-
-การ login ผู้ประกอบการอ่านจังหวัดจริงจาก `diw.fac_import.PROV` ด้วย FID และ map กับ province master ก่อน sync `factories` ไม่ใช้จังหวัดจาก login หรือค่าเริ่มต้นกรุงเทพมหานคร หากไม่พบ FID/จังหวัด ข้อมูลกำกวม หรือต้นทางอ่านไม่ได้ จะตอบ `503 FACTORY_PROVINCE_UNAVAILABLE` โดยไม่ sync โปรไฟล์หรือออก token กรณีไม่มีโรงงานจาก provider ไม่ต้องค้นจังหวัดและยังใช้ flow สิทธิ์ผูกเพิ่มเติมตามหัวข้อข้างต้นได้
-
-อ้างอิง [ตัวอ่านจังหวัดต้นทาง](../../../../../backend/src/shared/services/factory-source-provinces.ts) และ [tests](../../../../../backend/tests/unit/diw-operator-province-source.test.ts) พฤติกรรมนี้รักษาการแก้ที่ใช้งานอยู่บน production ก่อนส่งฟังก์ชันสิทธิ์รายโรงงาน

@@ -1,7 +1,9 @@
 import { describe, expect, it, jest, beforeEach } from '@jest/globals';
 
 jest.mock('../../src/shared/services/factory-source-provinces', () => ({
-  resolveFactorySourceProvinces: jest.fn(),
+  resolveFactorySourceProvinces: jest.fn(async () => {
+    throw new Error('Login must not query Fac60k for factory provinces');
+  }),
 }));
 jest.mock('../../src/config/logger', () => ({
   logger: { info: jest.fn(), warn: jest.fn() },
@@ -18,14 +20,8 @@ describe('DIW operator province source regression', () => {
   });
 
   it.each([undefined, '1000'])(
-    'uses Fac60k instead of missing/wrong login province %s',
+    'leaves the province unresolved when DIW sends %s',
     async (loginProvince) => {
-      resolveProvinces.mockResolvedValue(
-        new Map([
-          ['10740200225505', { provinceId: '1074', provinceName: 'สมุทรสาคร' }],
-          ['91090000125402', { provinceId: '1021', provinceName: 'ระยอง' }],
-        ]),
-      );
       const provider = new DiwUserLoginIdentityProvider({
         operatorUrl: 'https://example.test/operator',
         officerUrl: 'https://example.test/officer',
@@ -42,15 +38,9 @@ describe('DIW operator province source regression', () => {
                   JuristicNameTh: 'ทดสอบ',
                   FactoryList: [
                     {
-                      FID: '10740200225505',
+                      FID: 'FACTORY-TEST-1',
                       CODE: 'TEST-1',
                       FNAME: 'ทดสอบ 1',
-                      PROVINCE_ID: loginProvince,
-                    },
-                    {
-                      FID: '91090000125402',
-                      CODE: 'TEST-2',
-                      FNAME: 'ทดสอบ 2',
                       PROVINCE_ID: loginProvince,
                     },
                   ],
@@ -60,11 +50,11 @@ describe('DIW operator province source regression', () => {
           )) as typeof fetch,
       });
       const result = await provider.authenticateOperator('0000000000000', 'test-password');
-      expect(result?.juristics[0].factories.map((factory) => factory.province_id)).toEqual([
-        '1074',
-        '1021',
-      ]);
-      expect(resolveProvinces).toHaveBeenCalledWith(['10740200225505', '91090000125402']);
+      expect(result?.juristics[0].factories[0]).toMatchObject({
+        fid: 'FACTORY-TEST-1',
+        province_id: null,
+      });
+      expect(resolveProvinces).not.toHaveBeenCalled();
     },
   );
 });
