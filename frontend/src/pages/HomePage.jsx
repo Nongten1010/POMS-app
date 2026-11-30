@@ -1728,7 +1728,7 @@ function getMeasurementValueCriteriaStatus(value, point, parameter) {
   const parameterStandard = Array.isArray(point?.parameterStandards)
     ? point.parameterStandards.find((item) => item?.parameter === parameter)
     : null
-  const activeCriteria = [parameterStandard?.standardCriteria, parameterStandard?.eiaCriteria]
+  const activeCriteria = [parameterStandard?.standardCriteria]
     .map((criteria) => getSingleCriteriaStatus(value, criteria))
     .filter(Boolean)
 
