@@ -236,7 +236,7 @@ jobs:
         working-directory: frontend
         timeout-minutes: 15
         run: |
-          $clientArchive = [System.IO.File]::OpenRead((Join-Path $PWD 'src\download\DPOMS_Client_v0.8.3b.zip'))
+          $clientArchive = [System.IO.File]::OpenRead((Join-Path $PWD 'src\download\DPOMS_Client_v0.9.8b.zip'))
           try {
             if ($clientArchive.ReadByte() -ne 0x50 -or $clientArchive.ReadByte() -ne 0x4B) {
               throw 'DPOMS-Client is not a ZIP archive. Ensure Git LFS files were downloaded.'
