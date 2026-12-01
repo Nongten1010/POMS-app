@@ -42,7 +42,7 @@ Backend API ใช้สิทธิ์อนุมัติรายเมน�
 5. ผู้มี `factories:approve` อ่านรายการและรายละเอียดคำขอ แล้วเลือก `APPROVE`, `REQUEST_REVISION` หรือ `REJECT`
 6. ถ้าขอให้แก้ไข ผู้ประกอบการเรียก `GET /api/v1/poms-factories/edit-requests/:id/form` เพื่อลง proposed values แล้วส่งกลับด้วย `PUT /api/v1/poms-factories/edit-requests/:id/resubmission`
 7. ผู้มี `factories:edit` ในขอบเขตโรงงานยกเลิกคำขอที่ยังเปิดอยู่แทนกันได้ด้วย `POST /api/v1/poms-factories/edit-requests/:id/cancel`
-8. เมื่ออนุมัติ backend อัปเดต current/live POMS data ตาม `formType`: `BASIC_INFO` sync active `cems_wpms_connected_measurement_points` และ active `eligible_factories`, ส่วน `MEASUREMENT_POINTS` sync จุดตรวจวัดและข้อมูลทั่วไปของโรงงานที่มีการแก้ไข โดยข้อมูลทั่วไป sync เป้าหมายเดียวกับ `BASIC_INFO` โดยไม่อัปเดตตาราง `factories`
+8. เมื่ออนุมัติ backend อัปเดตข้อมูลทั่วไป ข้อมูลติดต่อ หรือจุดตรวจวัดตาม `formType` และข้อเสนอในคำขอ ข้อมูลทั่วไปที่มีในทั้งสองแหล่งจะ sync ไปยัง active `cems_wpms_connected_measurement_points` และ active `eligible_factories` ตามตารางด้านล่าง
 
 ### Capability Boundary
 
@@ -1376,6 +1376,8 @@ Minimal response (`200 OK`):
 
 หลัง `APPROVE` สำเร็จ ให้ refresh ข้อมูลโรงงานด้วย `GET /api/v1/poms-factories/:factoryId` หรือฟอร์มด้วย `GET /api/v1/poms-factories/:factoryId/form` เพื่ออ่านค่าปัจจุบัน ห้ามใช้ `currentFactory` ของรายละเอียดคำขอแทนข้อมูลโรงงานล่าสุด เพราะเป็น snapshot ก่อนแก้ไขที่ต้องเก็บไว้เพื่อเปรียบเทียบกับ `proposedFactory` แม้สถานะเป็น `APPROVED` แล้ว การพิจารณาแบบ `REQUEST_REVISION` หรือ `REJECT` จะไม่เปลี่ยนข้อมูลโรงงานจริง การ reject คำขอที่เคย `APPROVED` ไม่ย้อนข้อมูล current/live และยังเก็บ `approvedAt` กับ events เดิมไว้
 
+เมื่อ `APPROVE` ได้ `409 CONFLICT` เพราะข้อมูลที่จะอนุมัติเปลี่ยน ให้โหลดข้อมูล POMS ปัจจุบันและเทียบกับข้อเสนอในคำขอ เจ้าหน้าที่ส่งกลับด้วย `REQUEST_REVISION` พร้อมเหตุผล จากนั้นผู้มีสิทธิ์ส่งคำขอเลขเดิมอีกครั้งเพื่อบันทึก snapshot ใหม่ [การส่งคำขอรอบใหม่](#put-apiv1poms-factoriesedit-requestsidresubmission)
+
 ## Workflow, Concurrency And Idempotency
 
 การเปิดใช้ cancellation จาก `REJECTED` ต้องรัน migration `0111_allow_rejected_poms_factory_edit_request_cancellation.ts` ด้วย เพื่อให้ audit constraint ยอมรับ `REJECTED → CANCELLED` โดยตรวจ edit scope/assignment และล็อกสถานะก่อนบันทึก การ rollback จะถูกปฏิเสธหากมีประวัติ transition ใหม่นี้แล้ว
@@ -1404,7 +1406,7 @@ State transitions:
 | `PENDING_REVIEW` หรือ `REVISED_PENDING_REVIEW` | ผู้มี `factories:approve` | `APPROVE`          | `APPROVED`               | sync ข้อมูลจริงแบบ atomic ตาม `formType`                    |
 | ทุกสถานะ รวม `APPROVED`, `REJECTED` และ `CANCELLED` | ผู้มี `factories:approve` ตาม approval scope | `REJECT`           | `REJECTED`               | ปิดคำขอโดยไม่แก้หรือย้อนข้อมูล current/live; เหตุผล optional |
 
-ใน canonical mode `BASIC_INFO` เขียนข้อมูลทั่วไปหลักและประวัติ revision ใน transaction เดียวกับ approval พร้อมอัปเดตสำเนาสำหรับรองรับระบบเดิมตามตารางด้านล่าง; ตารางนี้เป็น compatibility projection ไม่ใช่หลายแหล่งหลัก. ใน legacy mode ใช้ตารางเดิมตาม mapping นี้โดยตรง. ใช้ allowlist เดิมรวมถึงการอนุมัติคำขอเก่าที่ยังรอพิจารณา:
+ใน canonical mode การอนุมัติ `BASIC_INFO` บันทึกข้อมูลทั่วไปหลักพร้อมประวัติ revision และอัปเดตสำเนาตามตารางด้านล่างใน transaction เดียวกัน ใน legacy mode ระบบตรวจและเขียนเฉพาะฟิลด์หรือกลุ่มฟิลด์ข้อมูลทั่วไปที่ต่างกันระหว่าง `currentFactory` กับ `proposedFactory` คู่ `latitude`/`longitude` และชุด EIA ตรวจและบันทึกเป็นกลุ่ม คำขอ legacy ที่แก้เฉพาะข้อมูลติดต่อจะบันทึกข้อมูลติดต่อและผลพิจารณา
 
 | API profile field                   | active `cems_wpms_connected_measurement_points`                                           | active `eligible_factories`                      |
 | ----------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------ |
@@ -1416,10 +1418,10 @@ State transitions:
 - หนึ่งโรงงานมี open request ได้หนึ่งรายการต่อ `formType` โดย open status คือ `PENDING_REVIEW`, `REVISION_REQUESTED` หรือ `REVISED_PENDING_REVIEW`
 - create/resubmission/cancel/review ไม่รับ `Idempotency-Key`; การยกเลิกซ้ำตอบ `409 INVALID_STATUS_TRANSITION`; `REJECT` ซ้ำสำเร็จและเพิ่ม audit event ใหม่ ส่วน `APPROVE` หรือ `REQUEST_REVISION` ที่สถานะไม่รองรับตอบ `409 CONFLICT`
 - create/resubmission lock ข้อมูล current/live connected POMS และตรวจ source version ของ snapshot ใน transaction เดียวกับการบันทึกคำขอและ event; หากขั้นตอนใดล้มเหลว transaction จะ rollback จึงไม่เหลือคำขอหรือ event ที่บันทึกเพียงบางส่วน
-- การอนุมัติ lock คำขอและข้อมูล current/live ที่เกี่ยวข้องใน transaction เดียวกัน และตรวจ source version จากตอนส่ง/ส่งกลับ หากข้อมูลจริงถูกเปลี่ยนระหว่างรอพิจารณาให้ตอบ `409 CONFLICT` โดยไม่มี partial update
-- ใน legacy mode source timestamp คงความละเอียดระดับมิลลิวินาทีตั้งแต่ create/resubmission; คำขอเก่าที่เวลาในฐานข้อมูลถูกปัดแบบ SQL `DATETIME` จะใช้ `currentFactory.updatedAt` ใน snapshot เดิมได้เฉพาะเมื่อ source timestamp ตรงกับผลการปัดเวลานั้น และยังต้องตรงกับ current/live ทุกมิลลิวินาที จึงอนุมัติคำขอที่ค้างได้โดยไม่ต้องสร้างหรือส่งคำขอใหม่ หากเวลาเปลี่ยนจริงยังตอบ `409 CONFLICT`; snapshot เก่าที่ไม่มีเวลาที่ใช้ได้ยังตรวจ source timestamp เดิมแบบตรงกันเท่านั้น
+- การอนุมัติ lock คำขอและข้อมูล current/live ที่เกี่ยวข้องใน transaction เดียวกัน พร้อมตรวจข้อมูลจุดและข้อมูลติดต่อที่เกี่ยวข้องกับคำขอ การตรวจข้อมูลทั่วไปใน canonical mode ใช้ revision หรือค่าฟิลด์จาก snapshot สำหรับคำขอเก่าที่ไม่มี revision
+- ใน legacy mode `APPROVE` เทียบค่าฟิลด์ข้อมูลทั่วไปที่จะเขียนจาก snapshot ก่อนแก้กับทุก active connected point ที่ lock แล้ว การเปลี่ยน `updated_at` ของจุดอย่างเดียวผ่านการตรวจข้อมูลทั่วไป หากค่าที่ตรวจเปลี่ยนจริง ระบบตอบ `409 CONFLICT` พร้อม `error.details.expectedUpdatedAt` และ `error.details.currentUpdatedAt` แล้ว rollback ทั้ง transaction ค่าเวลาทั้งสองใช้ประกอบการตรวจสอบและอาจเท่ากันได้
 - approval ทำ target updates ตาม `formType` แบบ atomic; `BASIC_INFO` ไม่เขียน `factory_name`, `factory_address` หรือ `eligible_factories.address` แม้ proposed snapshot ของคำขอเก่ามีค่าที่ต่างออกไป; ตาราง `factories` ไม่ใช่เป้าหมายของ workflow นี้
-- ถ้าคำขอ `MEASUREMENT_POINTS` เปลี่ยนข้อมูลทั่วไปด้วย จะตรวจ source profile version และ sync ข้อมูลทั่วไปไป active connected rows ทุกจุดและ active `eligible_factories` ตาม mapping ของ `BASIC_INFO` ใน transaction เดียวกับจุดตรวจวัด หากเปลี่ยนเฉพาะจุดจะไม่เขียนข้อมูลทั่วไปจาก snapshot เก่าทับ live data; หากส่วนใดล้มเหลวให้ rollback ทั้งคำขอ
+- ถ้าคำขอ `MEASUREMENT_POINTS` เปลี่ยนข้อมูลทั่วไปด้วย จะตรวจข้อมูลทั่วไปตามโหมดที่ใช้งานและ sync ตาม mapping ของ `BASIC_INFO` ใน transaction เดียวกับจุดตรวจวัด คำขอที่เปลี่ยนเฉพาะจุดบันทึกข้อมูลจุดและผลพิจารณา หากส่วนใดล้มเหลวให้ rollback ทั้งคำขอ
 - เมื่อ `formType = "MEASUREMENT_POINTS"` backend อัปเดตข้อมูลจุดใน active `cems_wpms_connected_measurement_points` ของโรงงานนั้น ได้แก่ `point_name`, `monitoring_point_status`, `details_json`, `documents_json`, `instruments_json` และ `officer_notification_emails_json`
 
 ## Errors

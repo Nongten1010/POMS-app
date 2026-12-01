@@ -13,6 +13,7 @@ import {
   pomsFactoriesRepository,
   toPomsFactoryDetailForTests,
 } from '../../src/modules/poms-factories/poms-factories.repository';
+import type { PomsFactoryProfileDTO } from '../../src/modules/poms-factories/poms-factories.types';
 
 const transaction = db.transaction as unknown as jest.Mock<
   (...args: unknown[]) => Promise<unknown>
@@ -95,6 +96,8 @@ describe('measurement-point approval with general factory information', () => {
     expect(harness.committed.some((write) => write.table === 'cems_wpms_connection_requests')).toBe(
       false,
     );
+    expect(harness.committed.some((write) => write.table === 'eligible_factories')).toBe(false);
+    expect(harness.committed.some((write) => 'factory_project_name' in write.values)).toBe(false);
     if (!basicInfo) expect(harness.contactScopes).toContainEqual(['system_type', 'CEMS']);
     const event = harness.committed.find(
       (write) => write.table === 'poms_factory_edit_request_events',
@@ -267,8 +270,6 @@ describe('measurement-point approval with general factory information', () => {
             factory_project_name: 'โครงการใหม่',
             factory_latitude: 13.1,
             factory_longitude: 100.1,
-            factory_front_photos_json: null,
-            factory_logo_json: null,
           }),
         }),
         expect.objectContaining({
@@ -318,9 +319,110 @@ describe('measurement-point approval with general factory information', () => {
     expect(harness.committed.some((write) => 'point_name' in write.values)).toBe(true);
   });
 
-  it('rejects a stale factory snapshot before writing any changes', async () => {
+  it('rejects a changed factory field with the same timestamp before attempting any writes', async () => {
     const harness = approvalHarness({ staleProfile: true });
     transaction.mockImplementationOnce(harness.runTransaction);
+    await expect(
+      pomsFactoriesRepository.reviewEditRequest(11, { decision: 'APPROVE' }, 77),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: 'CONFLICT',
+      message: 'POMS factory profile changed after the edit request was prepared',
+      details: {
+        expectedUpdatedAt: harness.current.updatedAt,
+        currentUpdatedAt: harness.current.updatedAt,
+      },
+    });
+    expect(harness.attempted).toEqual([]);
+    expect(harness.committed).toEqual([]);
+  });
+
+  it('approves a pending basic-info edit after an unrelated WPMS point becomes active', async () => {
+    const snapshotTime = '2026-11-05T14:15:05.082Z';
+    const harness = approvalHarness({
+      basicInfo: true,
+      snapshotTime,
+      liveRows: [
+        connectedFactoryRow({ updated_at: snapshotTime }),
+        connectedFactoryRow({
+          connected_point_id: 16,
+          source_measurement_point_id: 3,
+          system_type: 'WPMS',
+          point_code: 'P0001',
+          point_type: 'WASTEWATER',
+          updated_at: '2026-12-01T11:11:14.926Z',
+        }),
+      ],
+    });
+    harness.row.id = 116;
+    transaction.mockImplementationOnce(harness.runTransaction);
+
+    await expect(
+      pomsFactoriesRepository.reviewEditRequest(
+        116,
+        { decision: 'APPROVE', revisionReason: null, officerNote: null },
+        77,
+      ),
+    ).resolves.toMatchObject({ id: 116, status: 'APPROVED' });
+    expect(harness.committed).toContainEqual({
+      table: 'poms_factory_edit_request_events',
+      values: expect.objectContaining({ request_id: 116, action: 'APPROVE' }),
+    });
+  });
+
+  it('writes only the proposed project name when current coordinates changed independently', async () => {
+    const harness = approvalHarness({
+      basicInfo: true,
+      proposedProfile: { projectName: 'โครงการใหม่' },
+      liveRows: [
+        connectedFactoryRow({
+          factory_latitude: 13.3,
+          factory_longitude: 102.1,
+          updated_at: '2026-12-01T11:11:14.926Z',
+        }),
+      ],
+    });
+    transaction.mockImplementationOnce(harness.runTransaction);
+
+    await expect(
+      pomsFactoriesRepository.reviewEditRequest(11, { decision: 'APPROVE' }, 77),
+    ).resolves.toMatchObject({ status: 'APPROVED' });
+    expect(harness.committed.slice(0, 2)).toEqual([
+      {
+        table: 'cems_wpms_connected_measurement_points',
+        values: {
+          factory_project_name: 'โครงการใหม่',
+          updated_at: harness.current.updatedAt,
+          updated_by: 77,
+        },
+      },
+      {
+        table: 'eligible_factories',
+        values: {
+          project_name: 'โครงการใหม่',
+          updated_at: harness.current.updatedAt,
+          updated_by: 77,
+        },
+      },
+    ]);
+  });
+
+  it('rejects a changed target field on a live point even when the newest point still matches', async () => {
+    const snapshotTime = '2026-11-05T14:15:05.082Z';
+    const harness = approvalHarness({
+      basicInfo: true,
+      snapshotTime,
+      proposedProfile: { projectName: 'โครงการใหม่' },
+      liveRows: [
+        connectedFactoryRow({
+          factory_project_name: 'โครงการที่แก้ไขแล้ว',
+          updated_at: snapshotTime,
+        }),
+        connectedFactoryRow({ connected_point_id: 16, updated_at: '2026-12-01T11:11:14.926Z' }),
+      ],
+    });
+    transaction.mockImplementationOnce(harness.runTransaction);
+
     await expect(
       pomsFactoriesRepository.reviewEditRequest(11, { decision: 'APPROVE' }, 77),
     ).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
@@ -384,7 +486,7 @@ describe('measurement-point approval with general factory information', () => {
   );
 
   it.each(['2026-08-19T21:54:02.943Z', '2026-08-19T21:54:02.945Z'])(
-    'still rejects a real one-millisecond live change to %s for a rounded pending version',
+    'approves a rounded pending version when only the live timestamp changes to %s',
     async (liveTime) => {
       const harness = approvalHarness({
         basicInfo: true,
@@ -396,12 +498,11 @@ describe('measurement-point approval with general factory information', () => {
       transaction.mockImplementationOnce(harness.runTransaction);
       await expect(
         pomsFactoriesRepository.reviewEditRequest(11, { decision: 'APPROVE' }, 77),
-      ).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
-      expect(harness.attempted).toEqual([]);
+      ).resolves.toMatchObject({ status: 'APPROVED' });
     },
   );
 
-  it('rejects a source mismatch that is not the snapshot DATETIME conversion', async () => {
+  it('approves an unchanged pending profile when its stored source timestamp is different', async () => {
     const harness = approvalHarness({
       basicInfo: true,
       snapshotTime: '2026-08-19T21:54:02.944Z',
@@ -410,12 +511,11 @@ describe('measurement-point approval with general factory information', () => {
     transaction.mockImplementationOnce(harness.runTransaction);
     await expect(
       pomsFactoriesRepository.reviewEditRequest(11, { decision: 'APPROVE' }, 77),
-    ).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
-    expect(harness.attempted).toEqual([]);
+    ).resolves.toMatchObject({ status: 'APPROVED' });
   });
 
   it.each([undefined, 'invalid timestamp'])(
-    'keeps the exact stored-version guard for older snapshots with updatedAt = %s',
+    'compares changed fields for older snapshots with updatedAt = %s',
     async (updatedAt) => {
       for (const staleProfile of [false, true]) {
         const harness = approvalHarness({ basicInfo: true, staleProfile });
@@ -435,6 +535,43 @@ describe('measurement-point approval with general factory information', () => {
   it('rejects an entirely unchanged proposal', async () => {
     const harness = approvalHarness({ profileChanged: false, pointChanged: false });
     transaction.mockImplementationOnce(harness.runTransaction);
+    await expect(
+      pomsFactoriesRepository.reviewEditRequest(11, { decision: 'APPROVE' }, 77),
+    ).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
+    expect(harness.attempted).toEqual([]);
+  });
+
+  it('rejects a point request that only reorders factory logo metadata keys', async () => {
+    const fileUrl = 'https://example.com/logo.png';
+    const title = 'โลโก้โรงงาน';
+    const harness = approvalHarness({
+      pointChanged: false,
+      proposedProfile: { factoryLogo: { fileUrl, title } },
+      liveRows: [connectedFactoryRow({ factory_logo_json: JSON.stringify({ title, fileUrl }) })],
+    });
+    harness.row.current_factory_json = JSON.stringify({
+      ...harness.current,
+      factoryLogo: { title, fileUrl },
+    });
+    transaction.mockImplementationOnce(harness.runTransaction);
+
+    await expect(
+      pomsFactoriesRepository.reviewEditRequest(11, { decision: 'APPROVE' }, 77),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: 'POMS measurement-point edit request does not contain any changes',
+    });
+    expect(harness.attempted).toEqual([]);
+  });
+
+  it('checks both coordinates before writing a proposed coordinate pair', async () => {
+    const harness = approvalHarness({
+      basicInfo: true,
+      proposedProfile: { latitude: 13.1, longitude: 101.1 },
+      liveRows: [connectedFactoryRow({ factory_longitude: 102.1 })],
+    });
+    transaction.mockImplementationOnce(harness.runTransaction);
+
     await expect(
       pomsFactoriesRepository.reviewEditRequest(11, { decision: 'APPROVE' }, 77),
     ).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
@@ -467,6 +604,8 @@ function approvalHarness(
     snapshotTime?: string;
     sourceTime?: string;
     liveTime?: string;
+    liveRows?: ReturnType<typeof connectedFactoryRow>[];
+    proposedProfile?: Partial<PomsFactoryProfileDTO>;
     resubmit?: boolean;
   } = {},
 ) {
@@ -474,25 +613,27 @@ function approvalHarness(
     options.snapshotTime ? { updated_at: options.snapshotTime } : {},
   );
   const current = toPomsFactoryDetailForTests([currentRow], 0);
-  const proposed =
-    options.profileChanged === false
-      ? current
-      : {
-          ...current,
-          projectName: 'โครงการใหม่',
-          latitude: 13.1,
-          longitude: 100.1,
-          factoryFrontPhotos: [],
-          factoryLogo: null,
-          ...(options.basicInfo
-            ? {
-                eia: 'อื่นๆ' as const,
-                eiaOther: 'อยู่ระหว่างตรวจสอบ',
-                factoryFrontPhotos: [{ fileUrl: 'https://example.com/front.jpg' }],
-                factoryLogo: { fileUrl: 'https://example.com/logo.png' },
-              }
-            : {}),
-        };
+  const proposed = {
+    ...current,
+    ...(options.proposedProfile ??
+      (options.profileChanged === false
+        ? {}
+        : {
+            projectName: 'โครงการใหม่',
+            latitude: 13.1,
+            longitude: 100.1,
+            factoryFrontPhotos: [],
+            factoryLogo: null,
+            ...(options.basicInfo
+              ? {
+                  eia: 'อื่นๆ' as const,
+                  eiaOther: 'อยู่ระหว่างตรวจสอบ',
+                  factoryFrontPhotos: [{ fileUrl: 'https://example.com/front.jpg' }],
+                  factoryLogo: { fileUrl: 'https://example.com/logo.png' },
+                }
+              : {}),
+          })),
+  };
   const proposedPoints =
     options.pointChanged === false
       ? current.measurementPoints
@@ -512,9 +653,7 @@ function approvalHarness(
     proposed_factory_json: JSON.stringify(proposed),
     current_measurement_points_json: JSON.stringify(current.measurementPoints),
     proposed_measurement_points_json: JSON.stringify(proposedPoints),
-    source_profile_updated_at: options.staleProfile
-      ? '2020-01-01T00:00:00.000Z'
-      : (options.sourceTime ?? current.updatedAt),
+    source_profile_updated_at: options.sourceTime ?? current.updatedAt,
     request_note: null,
     revision_reason: null,
     officer_note: null,
@@ -584,7 +723,13 @@ function approvalHarness(
       chain.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
         Promise.resolve(
           table === 'locked-profile'
-            ? [{ ...currentRow, updated_at: options.liveTime ?? current.updatedAt }]
+            ? (options.liveRows ?? [
+                {
+                  ...currentRow,
+                  ...(options.staleProfile ? { factory_project_name: 'โครงการที่แก้ไขแล้ว' } : {}),
+                  updated_at: options.liveTime ?? current.updatedAt,
+                },
+              ])
             : [],
         ).then(resolve, reject);
       return chain;

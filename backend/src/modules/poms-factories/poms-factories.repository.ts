@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { resolveEditRequestTargets } from './poms-edit-request-targets';
 import { contactSnapshot, contactsChanged } from './poms-factory-contacts';
 import type { PomsManagedStatusDTO } from './poms-status-management.types';
@@ -79,9 +80,22 @@ interface FactoryAccess {
   regionalAccess?: RegionalAccessDTO | null;
 }
 
-interface LockedFactoryProfile extends PomsFactoryDetailDTO {
-  factoryProfileRevision?: number;
-}
+type EditableFactoryProfile = Pick<
+  PomsFactoryProfileDTO,
+  | 'latitude'
+  | 'longitude'
+  | 'eia'
+  | 'eiaOther'
+  | 'projectName'
+  | 'factoryFrontPhotos'
+  | 'factoryLogo'
+>;
+
+type LockedFactoryProfile = PomsFactoryDetailDTO &
+  (
+    | { connectedProfiles: EditableFactoryProfile[]; factoryProfileRevision?: never }
+    | { connectedProfiles?: never; factoryProfileRevision: number }
+  );
 
 interface ConnectedFactoryRow {
   factory_profile_revision?: number | string;
@@ -792,9 +806,10 @@ async function applyApprovedRequestInTransaction(
     );
     const currentFactory = requireProfileSnapshot(request.current_factory_json);
     const proposedFactory = requireProfileSnapshot(request.proposed_factory_json);
-    const profileChanged =
-      JSON.stringify(buildApprovedPomsFactoryProfilePatches(currentFactory)) !==
-      JSON.stringify(buildApprovedPomsFactoryProfilePatches(proposedFactory));
+    const profileChanged = latestProfile.connectedProfiles
+      ? changedFactoryProfileGroups(currentFactory, proposedFactory).size > 0
+      : JSON.stringify(buildApprovedPomsFactoryProfilePatches(currentFactory)) !==
+        JSON.stringify(buildApprovedPomsFactoryProfilePatches(proposedFactory));
     const pointUpdates = buildApprovedPomsMeasurementPointUpdates(
       currentMeasurementPoints,
       proposedMeasurementPoints,
@@ -803,11 +818,15 @@ async function applyApprovedRequestInTransaction(
       throw new ConflictError('POMS measurement-point edit request does not contain any changes');
     }
     if (profileChanged) {
-      ensurePendingProfileStillCurrent(request, latestProfile);
       await applyApprovedFactoryProfileInTransaction(
         trx,
         request,
-        proposedFactory,
+        prepareApprovedFactoryProfilePatches(
+          request,
+          latestProfile,
+          currentFactory,
+          proposedFactory,
+        ),
         actorUserId,
         latestProfile.factoryProfileRevision,
       );
@@ -823,7 +842,12 @@ async function applyApprovedRequestInTransaction(
   }
 
   const latestProfile = await lockCurrentFactoryProfile(trx, Number(request.eligible_factory_id));
-  ensurePendingProfileStillCurrent(request, latestProfile);
+  const patches = prepareApprovedFactoryProfilePatches(
+    request,
+    latestProfile,
+    requireProfileSnapshot(request.current_factory_json),
+    requireProfileSnapshot(request.proposed_factory_json),
+  );
   await ensureContactSnapshotStillCurrent(
     trx,
     latestProfile.eligibleFactoryId,
@@ -831,11 +855,10 @@ async function applyApprovedRequestInTransaction(
     latestProfile,
   );
   await applyApprovedContacts(trx, request, currentContacts, proposedContacts, actorUserId);
-  const proposed = requireProfileSnapshot(request.proposed_factory_json);
   await applyApprovedFactoryProfileInTransaction(
     trx,
     request,
-    proposed,
+    patches,
     actorUserId,
     latestProfile.factoryProfileRevision,
   );
@@ -844,11 +867,10 @@ async function applyApprovedRequestInTransaction(
 async function applyApprovedFactoryProfileInTransaction(
   trx: Knex.Transaction,
   request: EditRequestRow,
-  proposed: PomsFactoryProfileDTO,
+  patches: ReturnType<typeof buildApprovedPomsFactoryProfilePatches>,
   actorUserId: number,
   expectedRevision?: number,
 ): Promise<void> {
-  const patches = buildApprovedPomsFactoryProfilePatches(proposed);
   if (isCanonicalFactoryProfilesEnabled()) {
     await updateFactoryProfileInTransaction(
       trx,
@@ -864,6 +886,8 @@ async function applyApprovedFactoryProfileInTransaction(
     );
     return;
   }
+  if (Object.keys(patches.connected).length === 0) return;
+
   const connectedPointUpdateCount = await trx('cems_wpms_connected_measurement_points')
     .where('eligible_factory_id', request.eligible_factory_id)
     .whereNull('deleted_at')
@@ -875,6 +899,7 @@ async function applyApprovedFactoryProfileInTransaction(
   if (connectedPointUpdateCount === 0) {
     throw new ConflictError('Connected POMS factory is no longer active');
   }
+  if (Object.keys(patches.eligible).length === 0) return;
 
   const eligibleFactoryUpdateCount = await trx('eligible_factories')
     .where('id', request.eligible_factory_id)
@@ -921,28 +946,68 @@ async function applyApprovedMeasurementPointsInTransaction(
   }
 }
 
-function buildApprovedPomsFactoryProfilePatches(proposed: PomsFactoryProfileDTO) {
+const FACTORY_PROFILE_GROUPS = [
+  'coordinates',
+  'eia',
+  'projectName',
+  'frontPhotos',
+  'logo',
+] as const;
+type FactoryProfileGroup = (typeof FACTORY_PROFILE_GROUPS)[number];
+
+function changedFactoryProfileGroups(
+  before: EditableFactoryProfile,
+  after: EditableFactoryProfile,
+) {
+  const changes: Record<FactoryProfileGroup, boolean> = {
+    coordinates: before.latitude !== after.latitude || before.longitude !== after.longitude,
+    eia: before.eia !== after.eia || (before.eia === 'อื่นๆ' && before.eiaOther !== after.eiaOther),
+    projectName: before.projectName !== after.projectName,
+    frontPhotos: !isDeepStrictEqual(before.factoryFrontPhotos, after.factoryFrontPhotos),
+    logo: !isDeepStrictEqual(before.factoryLogo, after.factoryLogo),
+  };
+  return new Set(FACTORY_PROFILE_GROUPS.filter((group) => changes[group]));
+}
+
+function buildApprovedPomsFactoryProfilePatches(
+  proposed: EditableFactoryProfile,
+  groups?: ReadonlySet<FactoryProfileGroup>,
+) {
+  const includes = (group: FactoryProfileGroup) => groups?.has(group) ?? true;
   const hasEia = proposed.eia == null ? null : deriveHasEiaFromAssessment(proposed.eia);
   const eiaOther = proposed.eia === 'อื่นๆ' ? proposed.eiaOther : null;
   return {
     connected: {
-      factory_latitude: proposed.latitude,
-      factory_longitude: proposed.longitude,
-      factory_eia_assessment: proposed.eia,
-      factory_eia_other: eiaOther,
-      factory_has_eia: hasEia,
-      factory_project_name: proposed.projectName,
-      factory_front_photos_json:
-        proposed.factoryFrontPhotos.length > 0 ? JSON.stringify(proposed.factoryFrontPhotos) : null,
-      factory_logo_json: proposed.factoryLogo ? JSON.stringify(proposed.factoryLogo) : null,
+      ...(includes('coordinates') && {
+        factory_latitude: proposed.latitude,
+        factory_longitude: proposed.longitude,
+      }),
+      ...(includes('eia') && {
+        factory_eia_assessment: proposed.eia,
+        factory_eia_other: eiaOther,
+        factory_has_eia: hasEia,
+      }),
+      ...(includes('projectName') && { factory_project_name: proposed.projectName }),
+      ...(includes('frontPhotos') && {
+        factory_front_photos_json: proposed.factoryFrontPhotos.length
+          ? JSON.stringify(proposed.factoryFrontPhotos)
+          : null,
+      }),
+      ...(includes('logo') && {
+        factory_logo_json: proposed.factoryLogo ? JSON.stringify(proposed.factoryLogo) : null,
+      }),
     },
     eligible: {
-      latitude: proposed.latitude,
-      longitude: proposed.longitude,
-      eia_assessment: proposed.eia,
-      eia_other: eiaOther,
-      has_eia: hasEia,
-      project_name: proposed.projectName,
+      ...(includes('coordinates') && {
+        latitude: proposed.latitude,
+        longitude: proposed.longitude,
+      }),
+      ...(includes('eia') && {
+        eia_assessment: proposed.eia,
+        eia_other: eiaOther,
+        has_eia: hasEia,
+      }),
+      ...(includes('projectName') && { project_name: proposed.projectName }),
     },
   };
 }
@@ -1360,8 +1425,13 @@ async function lockCurrentFactoryProfile(
   const lockedRows = await buildLockedCurrentFactoryProfileQuery(trx, eligibleFactoryId);
   if (lockedRows.length === 0)
     throw new ConflictError('Connected POMS factory is no longer active');
-  if (!isCanonicalFactoryProfilesEnabled())
-    return toFactoryDetail(uniqueConnectedPointRows(lockedRows), 0);
+  if (!isCanonicalFactoryProfilesEnabled()) {
+    const points = uniqueConnectedPointRows(lockedRows);
+    return {
+      ...toFactoryDetail(points, 0),
+      connectedProfiles: points.map(readConnectedFactoryProfile),
+    };
+  }
   if (!profile) throw new ConflictError('Current factory profile is not ready');
   const rows = await buildConnectedFactoryRowsQuery(
     { actorUserId: 0, scope: 'ALL' },
@@ -1465,13 +1535,7 @@ function toFactoryDetail(
     factoryAddress: first.factory_address,
     provinceName: first.province_name,
     industrialEstateName: first.industrial_estate_name,
-    latitude: toNullableNumber(first.factory_latitude),
-    longitude: toNullableNumber(first.factory_longitude),
-    eia: first.factory_eia_assessment,
-    eiaOther: first.factory_eia_other,
-    projectName: first.factory_project_name,
-    factoryFrontPhotos: parseJsonArray<RequestDocumentImageInput>(first.factory_front_photos_json),
-    factoryLogo: parseJsonObject<RequestDocumentImageInput>(first.factory_logo_json),
+    ...readConnectedFactoryProfile(first),
     updatedAt: toIsoStringRequired(
       isCanonicalFactoryProfilesEnabled()
         ? (first.factory_profile_updated_at ?? first.updated_at)
@@ -1483,6 +1547,18 @@ function toFactoryDetail(
     measurementPoints: rows.map((row) =>
       toMeasurementPointDTO(row, statuses.measurementPoints.get(Number(row.connected_point_id))),
     ),
+  };
+}
+
+function readConnectedFactoryProfile(row: ConnectedFactoryRow): EditableFactoryProfile {
+  return {
+    latitude: toNullableNumber(row.factory_latitude),
+    longitude: toNullableNumber(row.factory_longitude),
+    eia: row.factory_eia_assessment,
+    eiaOther: row.factory_eia_other,
+    projectName: row.factory_project_name,
+    factoryFrontPhotos: parseJsonArray<RequestDocumentImageInput>(row.factory_front_photos_json),
+    factoryLogo: parseJsonObject<RequestDocumentImageInput>(row.factory_logo_json),
   };
 }
 
@@ -1947,14 +2023,38 @@ function ensurePreparedRequestStillCurrent(
   ensureSameProfileVersion(baseline.updatedAt, live.updatedAt);
 }
 
-function ensurePendingProfileStillCurrent(
+function prepareApprovedFactoryProfilePatches(
   request: EditRequestRow,
   current: LockedFactoryProfile,
-): void {
-  if (!isCanonicalFactoryProfilesEnabled()) {
-    ensureSameProfileVersion(legacySourceProfileVersion(request), current.updatedAt);
-    return;
+  baseline: PomsFactoryProfileDTO,
+  proposed: PomsFactoryProfileDTO,
+): ReturnType<typeof buildApprovedPomsFactoryProfilePatches> {
+  if (current.connectedProfiles) {
+    const groups = changedFactoryProfileGroups(baseline, proposed);
+    const hasConflict =
+      groups.size > 0 &&
+      current.connectedProfiles.some((live) => {
+        const liveChanges = changedFactoryProfileGroups(baseline, live);
+        return [...groups].some((group) => liveChanges.has(group));
+      });
+    if (hasConflict) {
+      throw profileVersionConflict(
+        legacySourceProfileVersion(request, baseline),
+        current.updatedAt,
+      );
+    }
+    return buildApprovedPomsFactoryProfilePatches(proposed, groups);
   }
+
+  ensureCanonicalPendingProfileStillCurrent(request, current, baseline);
+  return buildApprovedPomsFactoryProfilePatches(proposed);
+}
+
+function ensureCanonicalPendingProfileStillCurrent(
+  request: EditRequestRow,
+  current: LockedFactoryProfile,
+  baseline: PomsFactoryProfileDTO,
+): void {
   if (request.source_factory_profile_revision != null) {
     if (Number(request.source_factory_profile_revision) !== current.factoryProfileRevision) {
       throw new ConflictError('POMS factory profile changed while the request was pending');
@@ -1963,7 +2063,6 @@ function ensurePendingProfileStillCurrent(
   }
   // Pre-migration requests have no revision. Compare their editable baseline before
   // authorizing a write; the former point timestamp cannot identify a profile revision.
-  const baseline = requireProfileSnapshot(request.current_factory_json);
   if (
     JSON.stringify(buildApprovedPomsFactoryProfilePatches(baseline)) !==
     JSON.stringify(buildApprovedPomsFactoryProfilePatches(current))
@@ -1972,9 +2071,12 @@ function ensurePendingProfileStillCurrent(
   }
 }
 
-function legacySourceProfileVersion(request: EditRequestRow): string {
+function legacySourceProfileVersion(
+  request: EditRequestRow,
+  baseline: PomsFactoryProfileDTO,
+): string {
   const stored = toIsoStringRequired(request.source_profile_updated_at);
-  const snapshot = requireProfileSnapshot(request.current_factory_json).updatedAt;
+  const snapshot = baseline.updatedAt;
   if (typeof snapshot !== 'string' || !Number.isFinite(Date.parse(snapshot))) return stored;
 
   const exact = new Date(snapshot);
@@ -1990,8 +2092,7 @@ function legacySourceProfileVersion(request: EditRequestRow): string {
     storedMs === secondStart + Math.floor(roundedMs) ||
     storedMs === secondStart + Math.round(roundedMs)
   ) {
-    // Recover only a recognized storage conversion, then compare the original
-    // snapshot to live data exactly. Never allow a tolerance on the live version.
+    // Report the original snapshot time when the stored timestamp was rounded.
     return exact.toISOString();
   }
   return stored;
@@ -1999,11 +2100,18 @@ function legacySourceProfileVersion(request: EditRequestRow): string {
 
 function ensureSameProfileVersion(expected: string, current: string): void {
   if (toIsoStringRequired(expected) !== toIsoStringRequired(current)) {
-    throw new ConflictError('POMS factory profile changed after the edit request was prepared', {
-      expectedUpdatedAt: expected,
-      currentUpdatedAt: current,
-    });
+    throw profileVersionConflict(expected, current);
   }
+}
+
+function profileVersionConflict(
+  expectedUpdatedAt: string,
+  currentUpdatedAt: string,
+): ConflictError {
+  return new ConflictError('POMS factory profile changed after the edit request was prepared', {
+    expectedUpdatedAt,
+    currentUpdatedAt,
+  });
 }
 
 function requireProfileSnapshot(value: string): PomsFactoryProfileDTO {

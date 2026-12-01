@@ -814,6 +814,18 @@ const pomsFactoryEditReviewExample = {
   decision: 'REJECT',
 };
 
+const pomsFactoryEditReviewProfileConflictExample = {
+  success: false,
+  error: {
+    code: 'CONFLICT',
+    message: 'POMS factory profile changed after the edit request was prepared',
+    details: {
+      expectedUpdatedAt: '2026-08-24T02:00:00.000Z',
+      currentUpdatedAt: '2026-08-24T04:00:00.000Z',
+    },
+  },
+};
+
 const pomsFactoryDocumentImageExample = {
   title: 'ภาพถ่ายหน้าโรงงาน',
   description: null,
@@ -6810,7 +6822,9 @@ const extraPaths: Record<string, OpenApiObject> = {
       summary: 'Review a POMS factory edit request',
       operationId: 'reviewPomsFactoryEditRequest',
       description:
-        'ต้องมี factories:view และ factories:approve โดยการคัดคำขอยึด data scope ของ factories:approve และผู้พิจารณาใช้ effective factories:approve ไม่จำกัดด้วย role หรือ userType; ผู้มีสิทธิ์พิจารณาคำขอของตนเองได้ ทั้งกรณีเป็น original creator (createdBy) หรือ latest submitter (submittedBy) โดยใช้ได้กับ APPROVE, REQUEST_REVISION และ REJECT. REJECT ได้ทุกสถานะเป็น REJECTED และไม่บังคับเหตุผล; officerNote ส่ง null ค่าว่าง หรือละ field ได้. REJECT บันทึกการพิจารณาโดยไม่ย้อนข้อมูล current/live ที่เคยอนุมัติและคง approvedAt เดิม. APPROVE และ REQUEST_REVISION ยังคงตรวจสถานะเดิม. canonical mode ตรวจ revision ของข้อมูลทั่วไปที่ backend เก็บภายใน ผู้เรียกไม่ต้องส่ง revision เพิ่ม; คำขอเก่าที่ไม่มี revision ตรวจ editable baseline ก่อนอนุมัติ. legacy mode เก็บ source timestamp ระดับมิลลิวินาที; คำขอเก่าที่เวลาในฐานข้อมูลถูกปัดแบบ SQL DATETIME ใช้ currentFactory.updatedAt ใน snapshot เดิมเมื่อยืนยันได้ว่าเป็นผลจากการปัดเวลา และยังต้องตรงกับ current/live ทุกมิลลิวินาที โดยไม่ต้องสร้างหรือส่งคำขอใหม่. แก้เฉพาะจุดตรวจวัดไม่เขียนข้อมูลทั่วไปหรือข้อมูลเข้าข่าย. APPROVE lock คำขอและข้อมูล current/live connected POMS เพื่อตรวจ source version จากตอนส่ง/ส่งกลับ ก่อนอัปเดตข้อมูลตาม formType พร้อมคำขอและ event ใน transaction เดียวกัน; หากล้มเหลวจะ rollback ทั้ง transaction' +
+        'ต้องมี factories:view และ factories:approve โดยการคัดคำขอยึด data scope ของ factories:approve และผู้พิจารณาใช้ effective factories:approve ไม่จำกัดด้วย role หรือ userType; ผู้มีสิทธิ์พิจารณาคำขอของตนเองได้ ทั้งกรณีเป็น original creator (createdBy) หรือ latest submitter (submittedBy) โดยใช้ได้กับ APPROVE, REQUEST_REVISION และ REJECT. REJECT ได้ทุกสถานะเป็น REJECTED และไม่บังคับเหตุผล; officerNote ส่ง null ค่าว่าง หรือละ field ได้. REJECT บันทึกการพิจารณาโดยไม่ย้อนข้อมูล current/live ที่เคยอนุมัติและคง approvedAt เดิม. APPROVE และ REQUEST_REVISION ยังคงตรวจสถานะเดิม. canonical mode ตรวจ revision ของข้อมูลทั่วไปที่ backend เก็บภายใน ผู้เรียกไม่ต้องส่ง revision เพิ่ม; คำขอเก่าที่ไม่มี revision ตรวจ editable baseline ก่อนอนุมัติ. ' +
+        'ใน legacy mode APPROVE เทียบเฉพาะฟิลด์ข้อมูลทั่วไปที่จะเขียนจาก snapshot ก่อนแก้กับค่าของทุก active connected point ที่ lock แล้ว พิกัดและ EIA ตรวจและเขียนเป็นกลุ่ม การเปลี่ยน updated_at ของจุดอย่างเดียวผ่านการตรวจข้อมูลทั่วไป ระบบบันทึกฟิลด์ที่เปลี่ยนไปยัง active connected points และ sync ฟิลด์ที่มีใน eligible_factories คำขอที่แก้เฉพาะข้อมูลติดต่อบันทึกข้อมูลติดต่อและผลพิจารณา. ' +
+        'APPROVE ตรวจข้อมูลจุดและข้อมูลติดต่อที่เกี่ยวข้อง แล้วบันทึกข้อมูลตาม formType พร้อมสถานะคำขอและ event ใน transaction เดียวกัน หากล้มเหลวจะ rollback ทั้ง transaction.' +
         ' เมื่อ APPROVE คำขอแก้ไขจุด ให้คง details.eligibleParameters เดิมหากข้อเสนอไม่ได้ระบุฟิลด์นี้ รวมถึงคำขอที่บันทึกไว้ก่อนเปลี่ยนกติกานี้ ' +
         menuApprovalAccessDescription,
       parameters: [idParameter],
@@ -6823,9 +6837,17 @@ const extraPaths: Record<string, OpenApiObject> = {
       extraResponses: {
         '409': {
           description:
-            'สถานะไม่อนุญาตสำหรับ APPROVE/REQUEST_REVISION หรือ current/live profile เปลี่ยนก่อนอนุมัติ หรือ canonical profile ยังไม่พร้อม; REJECT ไม่จำกัดสถานะต้นทาง',
+            'สถานะไม่อนุญาตสำหรับ APPROVE/REQUEST_REVISION ข้อมูลที่จะอนุมัติเปลี่ยน หรือ canonical profile ยังไม่พร้อม กรณีตรวจพบค่าข้อมูลทั่วไปที่กำลังจะแก้ต่างจาก snapshot ใน legacy mode จะคืน details.expectedUpdatedAt และ details.currentUpdatedAt ประกอบการตรวจสอบ เวลาทั้งสองอาจเท่ากันได้',
           content: {
-            'application/json': { schema: schemaRef('ErrorEnvelope') },
+            'application/json': {
+              schema: schemaRef('ErrorEnvelope'),
+              examples: {
+                legacyProfileChanged: {
+                  summary: 'ค่าข้อมูลทั่วไปที่คำขอ legacy จะแก้เปลี่ยนก่อนอนุมัติ',
+                  value: pomsFactoryEditReviewProfileConflictExample,
+                },
+              },
+            },
           },
         },
       },
