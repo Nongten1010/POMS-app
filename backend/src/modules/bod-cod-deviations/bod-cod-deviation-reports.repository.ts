@@ -65,6 +65,8 @@ import {
 
 type BodCodApprovalEventAction = BodCodWorkflowAction | 'RESUBMIT_REVISION' | 'CANCEL';
 type BodCodWorkflowNextStepRole = BodCodApprovalRoleCode | null;
+const CENTRAL_INSPECTOR_LABEL = 'เจ้าหน้าที่กฝม. (ตรวจสอบความถูกต้อง)';
+const CENTRAL_NOTICE_LABEL = 'เจ้าหน้าที่กฝม. (บันทึก/แก้ไขแบบแจ้งผล)';
 const CENTRAL_APPROVER_LABEL = 'ผอ.กฝม. (อนุมัติ)';
 
 interface FactoryTableRow {
@@ -322,7 +324,7 @@ export const bodCodDeviationReportsRepository = {
         access,
         trx,
       );
-      const approvalTrack = approvalTrackForProvince(numberingContext.provinceName);
+      const approvalTrack = numberingContext.regionName === 'ภาคกลาง' ? 'CENTRAL' : 'REGIONAL';
       assertCentralReportWriter(approvalTrack, access);
       const reportSequenceNo = await reserveAnnualSequence(input, point, trx);
       const numbering = await reserveBodCodDeviationReportNumber(
@@ -459,7 +461,6 @@ export const bodCodDeviationReportsRepository = {
           factory_name: input.factoryName,
           business_activity: input.businessActivity ?? null,
           address: input.factoryAddress ?? null,
-          province_name: approvalTrack === 'CENTRAL' ? report.province_name : input.provinceName,
           wastewater_flow_m3_per_hour: input.wastewaterFlowM3PerHour ?? null,
           sampler_name: input.samplerName ?? null,
           officer_registration_no: input.officerRegistrationNo ?? null,
@@ -1346,10 +1347,7 @@ function assertResubmissionIdentityMatches(
     ],
     [(row.point_code ?? null) !== (input.pointCode ?? null), 'pointCode'],
     [row.selected_parameter_code !== input.selectedParameterCode, 'selectedParameterCode'],
-    [
-      row.approval_track === 'CENTRAL' && row.province_name.trim() !== input.provinceName.trim(),
-      'provinceName',
-    ],
+    [row.province_name.trim() !== input.provinceName.trim(), 'provinceName'],
   ]
     .filter(([isMismatch]) => isMismatch)
     .map(([, field]) => field);
@@ -1446,9 +1444,23 @@ function buildResetApprovalStepsForResubmissionQuery(
   const steps = connection('bod_cod_approval_steps')
     .where('report_id', reportId)
     .whereNull('deleted_at');
+  const isCentral = approvalTrack === 'CENTRAL';
   // Completed legacy reviews remain available for audit after the workflow restarts.
-  if (approvalTrack === 'CENTRAL') steps.whereNot('role_code', 'REVIEWER');
+  if (isCentral) steps.whereNot('role_code', 'REVIEWER');
   return steps.update({
+    // Migrated steps can retain a regional label until their old decision is reset.
+    ...(isCentral && {
+      role_label: connection.raw('CASE ?? WHEN ? THEN ? WHEN ? THEN ? WHEN ? THEN ? ELSE ?? END', [
+        'role_code',
+        'INSPECTOR',
+        CENTRAL_INSPECTOR_LABEL,
+        'RESULT_NOTICE',
+        CENTRAL_NOTICE_LABEL,
+        'APPROVER',
+        CENTRAL_APPROVER_LABEL,
+        'role_label',
+      ]),
+    }),
     status: 'WAITING',
     is_current: false,
     actor_user_id: null,
@@ -1830,21 +1842,13 @@ function buildLatestReportSlotMap(reports: LatestReportRow[]): Map<string, Lates
   return reportBySlotKey;
 }
 
-function approvalTrackForProvince(provinceName: string): BodCodApprovalTrack {
-  return provinceName.trim() === 'กรุงเทพมหานคร' ? 'CENTRAL' : 'REGIONAL';
-}
-
 function approvalStepsForTrack(
   approvalTrack: BodCodApprovalTrack,
 ): Array<Pick<BodCodWorkflowStepDTO, 'stepNo' | 'roleCode' | 'roleLabel'>> {
   if (approvalTrack === 'CENTRAL') {
     return [
-      { stepNo: 1, roleCode: 'INSPECTOR', roleLabel: 'เจ้าหน้าที่กฝม. (ตรวจสอบความถูกต้อง)' },
-      {
-        stepNo: 2,
-        roleCode: 'RESULT_NOTICE',
-        roleLabel: 'เจ้าหน้าที่กฝม. (บันทึก/แก้ไขแบบแจ้งผล)',
-      },
+      { stepNo: 1, roleCode: 'INSPECTOR', roleLabel: CENTRAL_INSPECTOR_LABEL },
+      { stepNo: 2, roleCode: 'RESULT_NOTICE', roleLabel: CENTRAL_NOTICE_LABEL },
       { stepNo: 3, roleCode: 'APPROVER', roleLabel: CENTRAL_APPROVER_LABEL },
     ];
   }

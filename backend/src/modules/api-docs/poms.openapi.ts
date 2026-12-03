@@ -3798,7 +3798,8 @@ const componentSchemas: Record<string, OpenApiObject> = {
       approvalTrack: {
         type: 'string',
         enum: ['CENTRAL', 'REGIONAL'],
-        description: 'สายงานของรายงาน ใช้กำหนดผู้ดำเนินการของขั้นอนุมัติ',
+        description:
+          'สายงานที่บันทึกไว้กับรายงาน ใช้กำหนดผู้ดำเนินการของขั้นอนุมัติ สำหรับรายงานใหม่ ใช้ provinces.region ของจังหวัดโรงงานที่ตรวจสอบแล้ว ภาคกลางใช้ CENTRAL ภาคอื่นใช้ REGIONAL',
       },
       statusCode: {
         type: 'string',
@@ -4146,7 +4147,12 @@ const componentSchemas: Record<string, OpenApiObject> = {
       factoryRegistrationNo: { type: 'string', minLength: 1, maxLength: 80 },
       businessActivity: nullableStringSchema(255),
       factoryAddress: nullableStringSchema(1000),
-      provinceName: { type: 'string', minLength: 1, maxLength: 120 },
+      provinceName: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 120,
+        description: 'ต้องตรงกับจังหวัดที่ตรวจสอบจากข้อมูลโรงงาน',
+      },
       connectedMeasurementPointId: { type: 'integer', minimum: 1, nullable: true },
       pointCode: nullableStringSchema(64),
       pointName: nullableStringSchema(255),
@@ -4223,7 +4229,12 @@ const componentSchemas: Record<string, OpenApiObject> = {
       factoryRegistrationNo: { type: 'string', minLength: 1, maxLength: 80 },
       businessActivity: nullableStringSchema(255),
       factoryAddress: nullableStringSchema(1000),
-      provinceName: { type: 'string', minLength: 1, maxLength: 120 },
+      provinceName: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 120,
+        description: 'ใช้จังหวัดที่บันทึกกับรายงานเดิมทั้งสาย CENTRAL และ REGIONAL',
+      },
       connectedMeasurementPointId: { type: 'integer', minimum: 1, nullable: true },
       pointCode: nullableStringSchema(64),
       pointName: nullableStringSchema(255),
@@ -7007,6 +7018,7 @@ const extraPaths: Record<string, OpenApiObject> = {
       operationId: 'createBodCodReport',
       description:
         'ต้องมี bod_cod_errors:view + edit และผ่านทั้งสอง data scope (binary action scope null ใช้ view scope). ระบุ connectedMeasurementPointId หรือ pointCode ที่ชี้จุดของโรงงานได้เพียงจุดเดียวและมี selectedParameterCode; ถ้าส่งทั้งสองต้องตรงกัน. หาโรงงานและจังหวัดสำหรับออกเลขรายงานด้วย eligible ID และ internal factory ID ของจุดที่ตรวจสิทธิ์แล้ว; master อีกแถวที่ code ตรงกับทะเบียนใหม่ไม่เปลี่ยนโรงงานที่ยื่น. พารามิเตอร์จุดรองรับ code BOD/COD หรือชื่อรวมหน่วย mg/l โดย request ยังคงส่ง code. ปี พ.ศ./ครึ่งปีต้องเป็นปัจจุบันตาม Asia/Bangkok ตรวจหลัง lock ก่อนบันทึก. จุด+พารามิเตอร์+ปีมีคำขอค้างได้หนึ่งรายการ (APPROVED/REJECTED/CANCELLED เป็นสถานะสิ้นสุด); serialize การสร้างพร้อมกัน. 409 CONFLICT details.reason REPORT_PERIOD_CLOSED หรือ PENDING_REPORT_EXISTS; จุด/พารามิเตอร์ไม่ถูกต้อง 400 BAD_REQUEST, ไม่มีสิทธิ์ action 403 FORBIDDEN. ไม่รับ reportSequenceNo ใน request และไม่แก้ reportNo เก่า. ' +
+        'กำหนด approvalTrack จาก provinces.region ของจังหวัดโรงงานที่ตรวจสอบแล้ว ภาคกลางใช้ CENTRAL ภาคอื่นใช้ REGIONAL. ' +
         bodCodCentralWriteAccessDescription,
       requestBody: jsonRequestBody(schemaRef('BodCodReportRequest'), bodCodReportExample),
       successStatus: '201',
@@ -7047,7 +7059,7 @@ const extraPaths: Record<string, OpenApiObject> = {
       summary: 'Resubmit BOD/COD deviation report',
       operationId: 'resubmitBodCodReport',
       description:
-        'ต้องมี view + edit และผ่านทั้งสอง data scope โดย edit ต้องใช้ OWN_FACTORY และรายงานต้องเป็น REVISION_REQUESTED คง identity, reportNo และ reportSequenceNo ใช้ปี/ครึ่งปีเดิมได้แม้ข้ามรอบ CENTRAL ต้องส่ง provinceName เดิม ถ้าต่างจากเดิมตอบ 409 CONFLICT และใส่ provinceName ใน details.fields. ตรวจสถานะและ identity ซ้ำภายใต้ lock ร่วมกับการยกเลิก/พิจารณา. ' +
+        'ต้องมี view + edit และผ่านทั้งสอง data scope โดย edit ต้องใช้ OWN_FACTORY และรายงานต้องเป็น REVISION_REQUESTED คง identity, reportNo และ reportSequenceNo ใช้ปี/ครึ่งปีเดิมได้แม้ข้ามรอบ ทุกสายงานต้องส่ง provinceName เดิม ถ้าต่างจากเดิมตอบ 409 CONFLICT และใส่ provinceName ใน details.fields. ตรวจสถานะและ identity ซ้ำภายใต้ lock ร่วมกับการยกเลิก/พิจารณา. ' +
         bodCodCentralWriteAccessDescription,
       parameters: [idParameter],
       requestBody: jsonRequestBody(schemaRef('BodCodReportResubmissionRequest'), {
@@ -7057,7 +7069,7 @@ const extraPaths: Record<string, OpenApiObject> = {
       successSchema: schemaRef('BodCodReportResponse'),
       extraResponses: {
         '409': errorResponse(
-          'สถานะหรือ identity ไม่อนุญาต ให้โหลดรายละเอียดล่าสุด สำหรับ CENTRAL ที่ส่ง provinceName ต่างจากเดิม ดู details.fields',
+          'สถานะหรือ identity ไม่อนุญาต ให้โหลดรายละเอียดล่าสุด หากส่ง provinceName ต่างจากเดิม ดู details.fields',
           {
             success: false,
             error: {
