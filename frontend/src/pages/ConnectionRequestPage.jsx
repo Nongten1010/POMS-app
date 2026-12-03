@@ -3748,15 +3748,19 @@ function ConnectionFormFields({ connectionType, value, onChange }) {
         <Grid size={{ xs: 12, md: 3 }}>
           <OptionSelectField label="Data bits" value={value.dataBits} options={dataBitsOptions} defaultOption="8" onChange={(nextValue) => updateField('dataBits', nextValue)} />
         </Grid>
-        <Grid size={{ xs: 12, md: 3 }}>
-          <TextField label="ช่วงข้อมูลตรวจวัด Min" size="small" value={value.measureMin} onChange={(event) => updateField('measureMin', event.target.value)} placeholder="เช่น 0" fullWidth />
-        </Grid>
-        <Grid size={{ xs: 12, md: 3 }}>
-          <TextField label="ช่วงข้อมูลตรวจวัด Max" size="small" value={value.measureMax} onChange={(event) => updateField('measureMax', event.target.value)} placeholder="เช่น 200" fullWidth />
-        </Grid>
-        <Grid size={{ xs: 12, md: 3 }}>
-          <PositiveNumberField label="Quantity" value={value.quantity} onChange={(nextValue) => updateField('quantity', nextValue)} />
-        </Grid>
+        {connectionType === 'Serial ASCII' && (
+          <>
+            <Grid size={{ xs: 12, md: 3 }}>
+              <TextField label="ช่วงข้อมูลตรวจวัด Min" size="small" value={value.measureMin} onChange={(event) => updateField('measureMin', event.target.value)} placeholder="เช่น 0" fullWidth />
+            </Grid>
+            <Grid size={{ xs: 12, md: 3 }}>
+              <TextField label="ช่วงข้อมูลตรวจวัด Max" size="small" value={value.measureMax} onChange={(event) => updateField('measureMax', event.target.value)} placeholder="เช่น 200" fullWidth />
+            </Grid>
+            <Grid size={{ xs: 12, md: 3 }}>
+              <PositiveNumberField label="Quantity" value={value.quantity} onChange={(nextValue) => updateField('quantity', nextValue)} />
+            </Grid>
+          </>
+        )}
         {connectionType === 'Modbus RTU' ? readFunctionField : null}
       </Grid>
     )
