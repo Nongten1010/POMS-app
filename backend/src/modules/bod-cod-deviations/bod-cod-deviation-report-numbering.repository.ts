@@ -36,7 +36,7 @@ type NumberingFactoryInput = Pick<
 
 export interface BodCodCreateNumberingContext {
   factoryInternalId: number | null;
-  provinceName: string;
+  regionName: string;
   regionCode: RegionalDocumentRegionCode;
 }
 
@@ -89,10 +89,19 @@ export async function resolveBodCodCreateNumberingContext(
     });
   }
 
+  const regionName = factory.region_name;
+  const regionCode = regionalDocumentRegionCode(regionName);
+  if (!regionName || !regionCode) {
+    throw new BadRequestError('Factory region is unavailable for BOD/COD report numbering', {
+      provinceName: authoritativeProvince,
+      regionName,
+    });
+  }
+
   return {
     factoryInternalId: toNumberOrNull(factory.factory_internal_id),
-    provinceName: authoritativeProvince,
-    regionCode: requireRegionCode(factory.region_name, authoritativeProvince),
+    regionName: regionName.trim(),
+    regionCode,
   };
 }
 
@@ -225,20 +234,6 @@ async function ensureBodCodDeviationReportSequence(
     `,
     [regionCode, reportYear, regionCode, reportYear],
   );
-}
-
-function requireRegionCode(
-  regionName: string | null,
-  provinceName: string,
-): RegionalDocumentRegionCode {
-  const regionCode = regionalDocumentRegionCode(regionName);
-  if (!regionName || !regionCode) {
-    throw new BadRequestError('Factory region is unavailable for BOD/COD report numbering', {
-      provinceName,
-      regionName,
-    });
-  }
-  return regionCode;
 }
 
 function scopeValue(scope: CreateBodCodDeviationReportAccess['scope']): string | null | undefined {

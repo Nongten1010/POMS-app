@@ -72,6 +72,7 @@ curl --request POST \
 ### กติกาการยื่นรายงานและเลขครั้งรายปี
 
 - สร้างรายงานใหม่ได้เมื่อมีสิทธิ์ที่ใช้งานจริง `bod_cod_errors:view` ร่วมกับ `bod_cod_errors:edit` และข้อมูลอยู่ภายใต้ scope ทั้งสองสิทธิ์ `OWN_FACTORY` จำกัดเฉพาะโรงงานที่บัญชีได้รับมอบหมาย และการสร้างรายงาน `CENTRAL` อยู่ภายใต้ [ข้อกำหนด role](#สิทธิ์การพิจารณา)
+- รายงาน BOD และ COD ใช้ `provinces.region` ของจังหวัดโรงงานที่ตรวจสอบจากข้อมูลฝั่ง server เพื่อกำหนด `approvalTrack` ตอนสร้าง จังหวัดใน `ภาคกลาง` เช่น สิงห์บุรี ใช้ `CENTRAL` จังหวัดในภาคอื่นใช้ `REGIONAL` ดู [การแบ่งจังหวัดตามพื้นที่รับผิดชอบ](../../shared/regional-jurisdictions/README.md#รายชื่อจังหวัด)
 - `reportRoundNo` คือครึ่งปี `1` (ม.ค.-มิ.ย.) หรือ `2` (ก.ค.-ธ.ค.) และ `reportYear` คือปี พ.ศ. ปัจจุบันตาม `Asia/Bangkok`; backend ตรวจเวลาหลังรอ lock ก่อนบันทึก ไม่รับการสร้างย้อนหลังหรือข้ามรอบ
 - ต้องระบุ `connectedMeasurementPointId` หรือ `pointCode` ที่ระบุจุดปัจจุบันได้เพียงจุดเดียว จุดต้องเป็นของโรงงานที่เลือกและมีพารามิเตอร์ที่รายงาน หากส่งทั้งสอง field ต้องตรงกัน; รองรับพารามิเตอร์จุดที่เก็บเป็น code (`BOD`/`COD`) หรือชื่อรวมหน่วย (`BOD (mg/l)`/`COD (mg/l)`) โดย request ยังคงส่ง code
 - จุดเดียวกัน + พารามิเตอร์เดียวกัน + ปีเดียวกันมีคำขอค้างได้หนึ่งฉบับ โดย `APPROVED`, `REJECTED`, `CANCELLED` เป็นสถานะสิ้นสุด; `REVISION_REQUESTED` ยังเป็นคำขอค้าง การตรวจและสร้างทำภายใน transaction ที่ serialize การยื่นของจุดเดียวกัน
@@ -342,7 +343,7 @@ Response เป็น `{ success, data[], meta: { total } }`; แต่ละร
 | `factoryRegistrationNo` | string | Yes | 1-80 ตัวอักษร |
 | `businessActivity` | string \| null | No | สูงสุด 255 ตัวอักษร |
 | `factoryAddress` | string \| null | No | สูงสุด 1,000 ตัวอักษร |
-| `provinceName` | string | Yes | 1-120 ตัวอักษร และต้องตรงกับจังหวัด authoritative ของโรงงาน |
+| `provinceName` | string | Yes | 1-120 ตัวอักษร เมื่อสร้างต้องตรงกับจังหวัดที่ตรวจสอบจากข้อมูลโรงงาน เมื่อ resubmit ใช้จังหวัดที่บันทึกกับรายงานเดิม |
 | `connectedMeasurementPointId` | positive integer \| null | No | id จุดตรวจวัดที่เชื่อมต่อ |
 | `pointCode` | string \| null | No | สูงสุด 64 ตัวอักษร |
 | `pointName` | string \| null | No | สูงสุด 255 ตัวอักษร |
@@ -405,7 +406,7 @@ Create สำเร็จตอบ `201 Created`, ส่ง `Location: /api/v1/b
 }
 ```
 
-Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_errors:edit` scope `OWN_FACTORY` สำหรับโรงงานที่บัญชีได้รับมอบหมาย และรายงานเป็น `REVISION_REQUESTED` โรงงาน เลขทะเบียน จุดตรวจวัด ปี รอบ และ parameter ต้องตรงกับรายงานเดิม สำหรับ `CENTRAL` ต้องผ่านข้อกำหนด role และส่ง `provinceName` เดิมที่เก็บกับรายงานด้วย เมื่อจังหวัดต่างจากเดิม backend ตอบ `409 CONFLICT` และใส่ `provinceName` ใน `error.details.fields` ให้โหลดรายละเอียดแล้วใช้จังหวัดจากรายงานเดิม
+Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_errors:edit` scope `OWN_FACTORY` สำหรับโรงงานที่บัญชีได้รับมอบหมาย และรายงานเป็น `REVISION_REQUESTED` โรงงาน เลขทะเบียน จังหวัด จุดตรวจวัด ปี รอบ และ parameter ต้องตรงกับรายงานเดิม สำหรับ `CENTRAL` ต้องผ่านข้อกำหนด role ด้วย เมื่อ `provinceName` ต่างจากเดิม backend ตอบ `409 CONFLICT` และใส่ `provinceName` ใน `error.details.fields` ให้โหลดรายละเอียดแล้วใช้จังหวัดจากรายงานเดิม
 
 ### รายละเอียดรายงาน
 
@@ -591,7 +592,7 @@ Response `200 OK` เป็น workflow response และเพิ่ม `resul
 
 `DRAFT`, `SUBMITTED`, `REVISED_PENDING_REVIEW`, `WAITING_RESULT_NOTICE`, `WAITING_REVIEW`, `WAITING_APPROVAL`, `APPROVED`, `REJECTED`, `REVISION_REQUESTED`, `CANCELLED`
 
-`approvalTrack` เป็น `CENTRAL` หรือ `REGIONAL` ขั้นตอนใช้ `roleCode` และสถานะขั้นเป็น `PENDING`, `WAITING`, `APPROVED`, `REJECTED` หรือ `REVISION_REQUESTED`
+รายการและรายละเอียดคืน `approvalTrack` ที่บันทึกไว้กับรายงานเป็น `CENTRAL` หรือ `REGIONAL` ขั้นตอนใช้ `roleCode` และสถานะขั้นเป็น `PENDING`, `WAITING`, `APPROVED`, `REJECTED` หรือ `REVISION_REQUESTED`
 
 | การดำเนินการ | ขั้นที่ดำเนินการ | `CENTRAL` | `REGIONAL` |
 | --- | --- | --- | --- |
@@ -640,25 +641,29 @@ Error envelope:
 
 ### ตรวจข้อมูลและเปิดใช้สายอนุมัติส่วนกลาง
 
-ก่อนรัน migration ให้สำรองฐานข้อมูลและตรวจรายงานค้างที่ `approval_track = CENTRAL` เทียบจังหวัดที่บันทึกกับ `provinces.region` ตรวจแก้งานที่จับคู่จังหวัดไม่ได้หรืออยู่ภายนอก `ภาคกลาง` กับผู้ดูแลข้อมูลก่อนเปิดใช้ เพื่อให้ ผอ.กฝม. รับงานตาม scope ที่กำหนด การย้ายคิวใช้สายงานที่บันทึกไว้ในรายงาน
+Migration `0162_align_open_bod_cod_central_approval_tracks` ใช้จังหวัดที่บันทึกกับรายงานเทียบกับ `provinces.region` ปัจจุบัน เพื่อย้ายรายงาน `REGIONAL` ของ `ภาคกลาง` ที่ยังเปิดอยู่ไปสาย `CENTRAL` พร้อมปรับขั้นงานที่ยังดำเนินการ รายงานค้างอนุมัติที่มีแบบแจ้งผลแล้วเข้าคิว ผอ.กฝม. รายงานค้างอนุมัติที่ยังไม่มีแบบแจ้งผลกลับไป `WAITING_RESULT_NOTICE` เพื่อให้เจ้าหน้าที่บันทึกก่อนส่งอนุมัติ เลขรายงาน ข้อมูลผลตรวจ แบบแจ้งผลที่บันทึกไว้ ประวัติผู้ดำเนินการ และผลของรายงานที่สิ้นสุดแล้วคงเดิม
 
-ใช้คำสั่งอ่านข้อมูลนี้เพื่อตรวจจำนวนงานค้างที่ต้องตรวจเขตพื้นที่ก่อนเปิดใช้
+สถานะที่ migration ตรวจคือ `DRAFT`, `SUBMITTED`, `REVISED_PENDING_REVIEW`, `WAITING_RESULT_NOTICE`, `WAITING_APPROVAL` และ `REVISION_REQUESTED` หากขั้นตอนของรายงานต่างจากที่รองรับ migration จะหยุดและย้อนการย้ายในรอบนั้น ให้ตรวจข้อมูลรายงานที่ระบุในข้อผิดพลาดก่อนรันอีกครั้ง การแก้ข้อมูลหลัง migration สำเร็จต้องใช้ migration ใหม่เพื่อรักษาประวัติที่เกิดหลังย้ายสายงาน
+
+ก่อนรัน migration ให้สำรองฐานข้อมูลและใช้คำสั่งอ่านข้อมูลด้านล่างเพื่อนับรายงานค้างที่สายงานต่างจากภาคปัจจุบัน รายงาน `CENTRAL` ที่จับคู่จังหวัดไม่ได้หรืออยู่ภายนอก `ภาคกลาง` ให้ตรวจร่วมกับผู้ดูแลข้อมูลก่อนเปิดใช้ เพื่อให้ ผอ.กฝม. รับงานตาม scope ที่กำหนด
 
 ```sql
-SELECT r.province_name, p.region, r.status, COUNT_BIG(*) AS report_count
+SELECT r.province_name, p.region, r.approval_track, r.status, COUNT_BIG(*) AS report_count
 FROM dbo.bod_cod_deviation_reports AS r
 LEFT JOIN dbo.provinces AS p ON p.name_th = r.province_name
-WHERE r.approval_track = 'CENTRAL'
-  AND r.deleted_at IS NULL
+WHERE r.deleted_at IS NULL
   AND r.status IN (
     'DRAFT', 'SUBMITTED', 'REVISED_PENDING_REVIEW', 'WAITING_RESULT_NOTICE',
     'WAITING_REVIEW', 'WAITING_APPROVAL', 'REVISION_REQUESTED'
   )
-  AND (p.region IS NULL OR p.region <> N'ภาคกลาง')
-GROUP BY r.province_name, p.region, r.status;
+  AND (
+    (r.approval_track = 'CENTRAL' AND (p.region IS NULL OR p.region <> N'ภาคกลาง'))
+    OR (r.approval_track = 'REGIONAL' AND p.region = N'ภาคกลาง')
+  )
+GROUP BY r.province_name, p.region, r.approval_track, r.status;
 ```
 
-ในช่วงเปลี่ยนเวอร์ชัน ให้หยุดการเขียนรายงานจาก backend เดิมระหว่างรัน migration `0160` แล้วเริ่ม backend ใหม่พร้อมหน้าเว็บที่รองรับคิว `WAITING_APPROVAL` ตรวจรายงานค้างทั้งกรณีที่มีและขาดแบบแจ้งผล บัญชีตัวแทนทั้งสองสายงาน และ OpenAPI ที่ `/api/v1/openapi.json` หลัง deploy ที่ได้รับอนุญาต
+ในช่วงเปลี่ยนเวอร์ชัน ให้หยุดการเขียนรายงานจาก backend เดิมระหว่างรัน migration ตามลำดับ แล้วเริ่ม backend ใหม่พร้อมหน้าเว็บที่รองรับคิว `WAITING_APPROVAL` ตรวจรายงานค้างทั้งกรณีที่มีและขาดแบบแจ้งผล และทดสอบคิวด้วยบัญชีตัวแทนทั้งสองสาย หลัง deploy ที่ได้รับอนุญาต ให้ตรวจซ้ำด้วยคำสั่งข้างต้นและตรวจ OpenAPI ที่ `/api/v1/openapi.json`
 
 ## Backend Maintainer Map
 
@@ -671,6 +676,7 @@ GROUP BY r.province_name, p.region, r.status;
 | Repository | [`bod-cod-deviation-reports.repository.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-deviation-reports.repository.ts) |
 | Runtime OpenAPI | [`poms.openapi.ts`](../../../../../backend/src/modules/api-docs/poms.openapi.ts) |
 | Migration สายอนุมัติส่วนกลาง | [`0160_switch_bod_cod_central_final_approval.ts`](../../../../../backend/src/db/migrations/0160_switch_bod_cod_central_final_approval.ts) |
+| Migration แก้สายงานของรายงานค้าง | [`0162_align_open_bod_cod_central_approval_tracks.ts`](../../../../../backend/src/db/migrations/0162_align_open_bod_cod_central_approval_tracks.ts), [เทส migration](../../../../../backend/tests/unit/bod-cod-central-track-alignment.migration.test.ts) |
 | เทสสายอนุมัติส่วนกลาง | [HTTP workflow](../../../../../backend/tests/unit/bod-cod-central-approval.api.test.ts), [Migration](../../../../../backend/tests/unit/bod-cod-central-approval.migration.test.ts) |
 | Submission policy | [`bod-cod-report-submission-policy.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-report-submission-policy.ts) |
 | Annual sequence migration | [`0124_add_bod_cod_annual_report_sequence.ts`](../../../../../backend/src/db/migrations/0124_add_bod_cod_annual_report_sequence.ts) |

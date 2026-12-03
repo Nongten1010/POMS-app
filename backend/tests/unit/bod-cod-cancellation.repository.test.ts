@@ -267,6 +267,7 @@ function harness(status: BodCodDeviationReportStatus, visible = true) {
     report_round: 1,
     report_year: 2569,
     factory_registration_no: 'REG',
+    province_name: 'ราชบุรี',
     connected_measurement_point_id: null,
     point_code: null,
     selected_parameter_code: 'BOD',

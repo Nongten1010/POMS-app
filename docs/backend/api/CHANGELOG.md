@@ -1,5 +1,16 @@
 # API Breaking Changes
 
+<a id="bod-cod-province-approval-track"></a>
+
+## 2026-12-03 — เลือกสายอนุมัติ BOD/COD ตามพื้นที่จังหวัด
+
+- **Affected canonical docs:** [กติกาการยื่นรายงาน BOD/COD](./menus/bod-cod-deviation-reports/README.md#กติกาการยื่นรายงานและเลขครั้งรายปี), [ตรวจข้อมูลและเปิดใช้สายอนุมัติส่วนกลาง](./menus/bod-cod-deviation-reports/README.md#ตรวจข้อมูลและเปิดใช้สายอนุมัติส่วนกลาง), [การแบ่งจังหวัดตามพื้นที่รับผิดชอบ](./shared/regional-jurisdictions/README.md#รายชื่อจังหวัด)
+- **Impact:** รายงาน BOD และ COD ของจังหวัดภาคกลาง เช่น สิงห์บุรี เข้าสาย `CENTRAL` และใช้สิทธิ์และผู้อนุมัติปลายทางของสายส่วนกลาง รายการและรายละเอียดแสดงสายงานที่บันทึกไว้ การ resubmit ที่ส่ง `provinceName` ต่างจากรายงานเดิมตอบ `409 CONFLICT` และระบุ `provinceName` ใน `error.details.fields` ทั้งสองสาย
+- **Migration:** ใช้ migration `0162_align_open_bod_cod_central_approval_tracks.ts` เพื่อย้ายรายงานค้างของจังหวัดภาคกลางที่อยู่สาย `REGIONAL` รายงานที่สิ้นสุดแล้วคงผลและหลักฐานเดิม Client โหลดรายละเอียดล่าสุดเพื่อใช้ `approvalTrack`, `currentStep` และ `allowedActions` และส่ง `provinceName` จากรายละเอียดเดิมเมื่อ resubmit ตรวจคิวทั้งสองสายพร้อม `/api/v1/openapi.json` หลัง deploy ที่ได้รับอนุญาต
+- **Old contract:** กำหนด `CENTRAL` เมื่อจังหวัดเป็นกรุงเทพมหานคร จังหวัดอื่นใช้ `REGIONAL` การ resubmit ของสาย `REGIONAL` รับจังหวัดที่เปลี่ยนจากเดิม
+- **New contract:** กำหนด `CENTRAL` เมื่อ `provinces.region` ของจังหวัดโรงงานเป็น `ภาคกลาง` จังหวัดในภาคอื่นใช้ `REGIONAL` ทั้งสองสายคงจังหวัดเดิมเมื่อ resubmit
+- **Breaking change:** yes — สายงานและผู้มีสิทธิ์เปลี่ยนสำหรับโรงงานที่เดิมเข้าคิวผิดสาย และการ resubmit ของสาย `REGIONAL` ต้องใช้จังหวัดเดิม
+
 <a id="bod-cod-central-final-approval"></a>
 
 ## 2026-11-29 — ผอ.กฝม. อนุมัติรายงาน BOD/COD ส่วนกลาง
