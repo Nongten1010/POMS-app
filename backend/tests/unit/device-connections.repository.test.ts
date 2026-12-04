@@ -88,6 +88,7 @@ describe('deviceConnectionsRepository', () => {
             dataType: 'NOx (ppm)',
             valueRange: { min: null, max: 500 },
             testMode: false,
+            oxygenCorrection7Percent: false,
             alertLow: null,
             alertHigh: null,
             valueFormat: null,

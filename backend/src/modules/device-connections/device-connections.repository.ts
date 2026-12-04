@@ -57,6 +57,7 @@ interface DeviceMeasurementChannelRow {
   scale_max: number | string | null;
   gain: number | string | null;
   offset_value: number | string | null;
+  oxygen_correction_7_percent: boolean | number | string | null;
   encoding: string | null;
   parameter_status: string | null;
 }
@@ -705,28 +706,31 @@ async function insertChannels(
   channels: DeviceMeasurementChannelInput[],
   actorUserId: number,
 ): Promise<void> {
-  if (channels.length === 0) return;
+  const rows = channels.map((channel) => ({
+    config_id: configId,
+    address_id: channel.addressId,
+    data_type: toStoredChannelDataType(channel),
+    test_mode: false,
+    value_range_json: channel.valueRange ? JSON.stringify(channel.valueRange) : null,
+    alert_low: channel.alertLow ?? null,
+    alert_high: channel.alertHigh ?? null,
+    value_format: channel.valueFormat ?? null,
+    scale_min: channel.scaleMin ?? null,
+    scale_max: channel.scaleMax ?? null,
+    gain: channel.gain ?? null,
+    offset_value: channel.offset,
+    oxygen_correction_7_percent: channel.oxygenCorrection7Percent ?? false,
+    encoding: channel.encoding ?? null,
+    parameter_status: channel.status ?? null,
+    created_by: actorUserId,
+    updated_by: actorUserId,
+  }));
 
-  await trx('device_measurement_channels').insert(
-    channels.map((channel) => ({
-      config_id: configId,
-      address_id: channel.addressId,
-      data_type: toStoredChannelDataType(channel),
-      test_mode: false,
-      value_range_json: channel.valueRange ? JSON.stringify(channel.valueRange) : null,
-      alert_low: channel.alertLow ?? null,
-      alert_high: channel.alertHigh ?? null,
-      value_format: channel.valueFormat ?? null,
-      scale_min: channel.scaleMin ?? null,
-      scale_max: channel.scaleMax ?? null,
-      gain: channel.gain ?? null,
-      offset_value: channel.offset,
-      encoding: channel.encoding ?? null,
-      parameter_status: channel.status ?? null,
-      created_by: actorUserId,
-      updated_by: actorUserId,
-    })),
-  );
+  // Keep multi-row inserts below SQL Server's 2,100-parameter limit.
+  const batchSize = 100;
+  for (let start = 0; start < rows.length; start += batchSize) {
+    await trx('device_measurement_channels').insert(rows.slice(start, start + batchSize));
+  }
 }
 
 function toChannelDTO(row: DeviceMeasurementChannelRow): DeviceMeasurementChannelInput {
@@ -743,6 +747,7 @@ function toChannelDTO(row: DeviceMeasurementChannelRow): DeviceMeasurementChanne
     scaleMax: toNullableNumber(row.scale_max),
     gain: toNullableNumber(row.gain),
     offset: toNullableNumber(row.offset_value),
+    oxygenCorrection7Percent: toBoolean(row.oxygen_correction_7_percent),
     encoding: row.encoding ?? null,
     status: row.parameter_status ?? null,
   };

@@ -72,6 +72,7 @@ export interface DeviceMeasurementChannelInput {
   scaleMax?: number | null;
   gain?: number | null;
   offset: number | null;
+  oxygenCorrection7Percent?: boolean;
   encoding?: string | null;
   status?: string | null;
 }

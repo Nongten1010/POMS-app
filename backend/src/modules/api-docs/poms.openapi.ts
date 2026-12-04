@@ -155,7 +155,8 @@ const integrationDeviceConfigDescription =
   'ไม่พบจุดหรือพบเฉพาะคำขอ CANCELED ตอบ 404 NOT_FOUND. ใช้ scoped X-API-Key และ Cache-Control: no-store; ' +
   'response อาจมี dbPass จริง ห้ามบันทึก response หรือ credentials ลง log. ' +
   'deviceConfigs ส่ง quantity ของ Modbus TCP/serial และ readFunction ของ Modbus (READ_INPUT/READ_HOLDING หรือ null เมื่อไม่ตั้งค่า; ไม่มี default); comPort รักษาทั้ง number และ string เช่น COM3. ' +
-  'parameterConfigs ส่ง valueFormat รวม 16bit และ scaleMin, scaleMax, gain เป็น number/null สำหรับทุกรูปแบบค่า รักษา 0/ค่าติดลบ; testMode เป็น false เสมอ. ส่งค่าตั้งค่าเท่านั้น ไม่คำนวณ Scale/Gain';
+  'parameterConfigs ส่ง valueFormat รวม 16bit และ scaleMin, scaleMax, gain เป็น number/null สำหรับทุกรูปแบบค่า รักษา 0/ค่าติดลบ; testMode เป็น false เสมอ. API ส่งค่าตั้งค่า Scale/Gain ให้ Worker. ' +
+  'oxygenCorrection7Percent เป็น boolean รายพารามิเตอร์ของแต่ละอุปกรณ์ ข้อมูลเดิมใช้ false. Worker ใช้ค่านี้เปิดการคำนวณ O₂ 7% สำหรับ CEMS และ WPMS. API ส่งค่าตั้งค่าเท่านั้น';
 
 const integrationDeviceConfigNotFound = errorResponse(
   'ไม่พบจุดตรวจวัดที่ใช้ได้ หรือมีเฉพาะคำขอ CANCELED/ข้อมูลที่ถูกลบ',
@@ -1015,7 +1016,9 @@ const deviceConnectionExample = {
     dbPass: 'test-only-placeholder',
     dbName: 'POMS',
   },
-  channels: [{ dataType: 'CO (ppm)', addressId: 1, testMode: true }],
+  channels: [
+    { dataType: 'CO (ppm)', addressId: 1, testMode: true, oxygenCorrection7Percent: true },
+  ],
   statusManagement: null,
 };
 
@@ -3523,6 +3526,12 @@ const componentSchemas: Record<string, OpenApiObject> = {
       scaleMax: { type: 'number', nullable: true, default: null },
       gain: { type: 'number', nullable: true, default: null },
       offset: { type: 'number', nullable: true },
+      oxygenCorrection7Percent: {
+        type: 'boolean',
+        default: false,
+        example: true,
+        description: 'เปิดการคำนวณ O₂ 7% ใน Worker สำหรับพารามิเตอร์นี้ ละฟิลด์ใช้ false',
+      },
       encoding: { type: 'string', nullable: true },
       status: { type: 'string', enum: parameterStatusValues, nullable: true },
     },
@@ -5038,6 +5047,7 @@ const componentSchemas: Record<string, OpenApiObject> = {
       'scaleMax',
       'gain',
       'offset',
+      'oxygenCorrection7Percent',
       'encoding',
       'standardCriteria',
       'eiaCriteria',
@@ -5099,6 +5109,13 @@ const componentSchemas: Record<string, OpenApiObject> = {
         description: 'ค่า Gain; ทุก valueFormat; ไม่มีค่าคืน null',
       },
       offset: { type: 'number', nullable: true },
+      oxygenCorrection7Percent: {
+        type: 'boolean',
+        default: false,
+        example: true,
+        description:
+          'ค่าตั้งค่า O₂ 7% ที่ Worker ใช้กับพารามิเตอร์ของอุปกรณ์นี้ ข้อมูลเดิมที่ไม่มีค่าเป็น false',
+      },
       encoding: { type: 'string', nullable: true },
       standardCriteria: {
         oneOf: [{ type: 'number' }, { type: 'string' }],

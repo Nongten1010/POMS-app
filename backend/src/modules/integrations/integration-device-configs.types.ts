@@ -59,6 +59,7 @@ export interface IntegrationParameterConfigDTO {
   scaleMax: number | null;
   gain: number | null;
   offset: number | null;
+  oxygenCorrection7Percent: boolean;
   encoding: string | null;
   standardCriteria: number | string | null;
   eiaCriteria: number | string | null;

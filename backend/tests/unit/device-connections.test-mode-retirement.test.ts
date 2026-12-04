@@ -40,6 +40,7 @@ describe('retired test mode through device configuration services', () => {
             address_id: 3,
             data_type: 'CO (ppm)',
             test_mode: 1,
+            oxygen_correction_7_percent: 0,
             value_range_json: null,
             alert_low: null,
             alert_high: null,

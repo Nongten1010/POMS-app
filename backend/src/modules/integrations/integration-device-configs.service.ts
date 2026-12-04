@@ -190,6 +190,7 @@ function toParameterConfig(
     scaleMax: channel.scaleMax ?? null,
     gain: channel.gain ?? null,
     offset: channel.offset,
+    oxygenCorrection7Percent: channel.oxygenCorrection7Percent ?? false,
     encoding: channel.encoding ?? null,
     standardCriteria: metadata?.standardCriteria ?? null,
     eiaCriteria: metadata?.eiaCriteria ?? null,

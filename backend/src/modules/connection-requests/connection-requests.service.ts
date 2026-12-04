@@ -2478,6 +2478,7 @@ function toDeviceConfigParameterMapping(
     scaleMax: valueToString(channel.scaleMax),
     gain: valueToString(channel.gain),
     offset: valueToString(channel.offset),
+    oxygenCorrection7Percent: channel.oxygenCorrection7Percent ?? false,
     encodingData: encodingToFormLabel(channel.encoding ?? null),
     status: channel.status ?? '',
   };
@@ -2509,6 +2510,7 @@ function toDeviceConfigRawConfig(
         scaleMax: channel.scaleMax ?? null,
         gain: channel.gain ?? null,
         offset: channel.offset,
+        oxygenCorrection7Percent: channel.oxygenCorrection7Percent ?? false,
         encoding: channel.encoding ?? null,
         status: channel.status ?? null,
       })),

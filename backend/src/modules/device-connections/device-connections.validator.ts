@@ -105,6 +105,7 @@ const configChannelSchema = z
     scaleMax: nullableNumber,
     gain: nullableNumber,
     offset: nullableNumber,
+    oxygenCorrection7Percent: z.boolean().default(false),
     encoding: nullableString,
     status: nullableParameterStatus,
   })
