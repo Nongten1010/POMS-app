@@ -64,7 +64,7 @@ describe('BOD/COD deviation report numbering repository', () => {
 
     expect(context).toEqual({
       factoryInternalId: 9,
-      provinceName: 'ราชบุรี',
+      regionName: 'ภาคตะวันตก',
       regionCode: '02',
     });
   });

@@ -3,6 +3,7 @@ import express from 'express';
 import request from 'supertest';
 import { db } from '../../src/config/database';
 import { env } from '../../src/config/env';
+import { up as alignOpenApprovalTracks } from '../../src/db/migrations/0162_align_open_bod_cod_central_approval_tracks';
 import type { PermissionScopeDetails } from '../../src/modules/auth/permissions';
 import { bodCodDeviationReportsRoutes } from '../../src/modules/bod-cod-deviations/bod-cod-deviation-reports.routes';
 import { errorHandler } from '../../src/shared/middlewares/errorHandler';
@@ -32,6 +33,14 @@ const regional = {
   pointId: 13,
   pointCode: 'P0156',
   registration: 'TEST-REGIONAL',
+};
+const singBuri = {
+  province: 'สิงห์บุรี',
+  region: 'ภาคกลาง',
+  factoryId: 11,
+  pointId: 14,
+  pointCode: 'P0157',
+  registration: 'TEST-SING-BURI',
 };
 const noticePayload = {
   reportCorrectness: 'ถูกต้องครบถ้วน',
@@ -191,6 +200,104 @@ afterEach(() => {
 });
 
 describe('BOD/COD central approval over HTTP', () => {
+  it.each(['BOD', 'COD'])(
+    'routes a Sing Buri %s report through central approval',
+    async (parameter) => {
+      const created = await postReport(singBuri, actor.operator, parameter).expect(201);
+      expect(created.body.data).toMatchObject({
+        reportNo: 'E-07-0001/2569',
+        approvalTrack: 'CENTRAL',
+        currentStep: { roleLabel: 'เจ้าหน้าที่กฝม. (ตรวจสอบความถูกต้อง)' },
+      });
+
+      const id = Number(created.body.data.id);
+      const detail = await reportDetail(id, actor.centralOfficer).expect(200);
+      expect(detail.body.data).toMatchObject({
+        provinceName: singBuri.province,
+        approvalTrack: 'CENTRAL',
+        selectedParameterCode: parameter,
+      });
+      await workflowAction(id, actor.regionalOfficer, 'APPROVE').expect(404);
+      await enterResultNotice(id, actor.centralOfficer);
+    },
+  );
+
+  it('uses the current province region when selecting the approval track', async () => {
+    fixture.execute('UPDATE provinces SET region = ? WHERE name_th = ?', [
+      'ภาคตะวันตก',
+      singBuri.province,
+    ]);
+
+    const created = await postReport(singBuri, actor.operator).expect(201);
+    expect(created.body.data).toMatchObject({
+      reportNo: 'E-02-0001/2569',
+      approvalTrack: 'REGIONAL',
+    });
+  });
+
+  it('moves a pending Sing Buri report to the central director with its regional history', async () => {
+    const setSingBuriRegion = (region: string) =>
+      fixture.execute('UPDATE provinces SET region = ? WHERE name_th = ?', [
+        region,
+        singBuri.province,
+      ]);
+    setSingBuriRegion(regional.region);
+    const created = await postReport(singBuri, actor.operator).expect(201);
+    const id = Number(created.body.data.id);
+    await enterResultNotice(id, actor.regionalOfficer);
+    await saveNotice(id, actor.regionalOfficer).expect(200);
+    const before = await workflowAction(id, actor.regionalOfficer, 'APPROVE').expect(200);
+    expect(before.body.data).toMatchObject({
+      approvalTrack: 'REGIONAL',
+      statusCode: 'WAITING_APPROVAL',
+    });
+
+    setSingBuriRegion(singBuri.region);
+    await db.transaction(alignOpenApprovalTracks);
+
+    const detail = await reportDetail(id, actor.centralDirector).expect(200);
+    expect(detail.body.data).toMatchObject({
+      reportNo: created.body.data.reportNo,
+      approvalTrack: 'CENTRAL',
+      currentStep: { roleLabel: 'ผอ.กฝม. (อนุมัติ)', status: 'PENDING' },
+      resultNotice: { reviewResult: noticePayload.reviewResult },
+      steps: expect.arrayContaining([
+        expect.objectContaining({
+          roleCode: 'INSPECTOR',
+          roleLabel: 'เจ้าหน้าที่ศูนย์เฝ้าฯ 5 ศูนย์ (ตรวจสอบความถูกต้อง)',
+          actorUserId: actor.regionalOfficer.id,
+        }),
+      ]),
+    });
+    await workflowAction(id, actor.regionalDirector, 'APPROVE').expect(404);
+    const approved = await workflowAction(id, actor.centralDirector, 'APPROVE').expect(200);
+    expect(approved.body.data).toMatchObject({ statusCode: 'APPROVED', currentStep: null });
+  });
+
+  it('uses central role labels when a migrated report starts a new review', async () => {
+    const id = await submitReport(singBuri);
+    await workflowAction(id, actor.centralOfficer, 'REQUEST_REVISION').expect(200);
+    fixture.execute(
+      'UPDATE bod_cod_approval_steps SET role_label = ? WHERE report_id = ? AND role_code = ?',
+      ['เจ้าหน้าที่ศูนย์เฝ้าฯ 5 ศูนย์ (ตรวจสอบความถูกต้อง)', id, 'INSPECTOR'],
+    );
+
+    const revised = await request(app)
+      .put(`${endpoint}/${id}/resubmission`)
+      .auth(tokenFor(actor.operator), { type: 'bearer' })
+      .send({ ...reportPayload(singBuri), pointCode: singBuri.pointCode })
+      .expect(200);
+    expect(revised.body.data).toMatchObject({
+      approvalTrack: 'CENTRAL',
+      currentStep: {
+        roleCode: 'INSPECTOR',
+        roleLabel: 'เจ้าหน้าที่กฝม. (ตรวจสอบความถูกต้อง)',
+        status: 'PENDING',
+        actorUserId: null,
+      },
+    });
+  });
+
   it('sends a saved central result notice directly to the final approver', async () => {
     const id = await submitReport(central);
     await enterResultNotice(id, actor.centralOfficer);
@@ -348,35 +455,41 @@ describe('BOD/COD central approval over HTTP', () => {
     await workflowAction(id, director, 'APPROVE').expect(404);
   });
 
-  it('keeps the province that determines central approval scope when the operator resubmits', async () => {
-    const id = await submitReport(central);
-    await workflowAction(id, actor.centralOfficer, 'REQUEST_REVISION').expect(200);
-    const resubmit = (provinceName: string) =>
-      request(app)
-        .put(`${endpoint}/${id}/resubmission`)
-        .auth(tokenFor(actor.operator), { type: 'bearer' })
-        .send({ ...reportPayload(central), pointCode: central.pointCode, provinceName });
+  it.each([
+    { track: 'CENTRAL', location: central, officer: actor.centralOfficer, other: regional },
+    { track: 'REGIONAL', location: regional, officer: actor.regionalOfficer, other: singBuri },
+  ])(
+    'keeps the report province when the operator resubmits on $track',
+    async ({ track, location, officer, other }) => {
+      const id = await submitReport(location);
+      await workflowAction(id, officer, 'REQUEST_REVISION').expect(200);
+      const resubmit = (provinceName: string) =>
+        request(app)
+          .put(`${endpoint}/${id}/resubmission`)
+          .auth(tokenFor(actor.operator), { type: 'bearer' })
+          .send({ ...reportPayload(location), pointCode: location.pointCode, provinceName });
 
-    const denied = await resubmit(regional.province);
-    expect(denied.body).toMatchObject({
-      success: false,
-      error: { code: 'CONFLICT', details: { fields: ['provinceName'] } },
-    });
-    expect(denied.status).toBe(409);
-    const original = await reportDetail(id, actor.centralOfficer).expect(200);
-    expect(original.body.data).toMatchObject({
-      approvalTrack: 'CENTRAL',
-      provinceName: central.province,
-      statusCode: 'REVISION_REQUESTED',
-    });
+      const denied = await resubmit(other.province);
+      expect(denied.body).toMatchObject({
+        success: false,
+        error: { code: 'CONFLICT', details: { fields: ['provinceName'] } },
+      });
+      expect(denied.status).toBe(409);
+      const original = await reportDetail(id, officer).expect(200);
+      expect(original.body.data).toMatchObject({
+        approvalTrack: track,
+        provinceName: location.province,
+        statusCode: 'REVISION_REQUESTED',
+      });
 
-    const revised = await resubmit(central.province).expect(200);
-    expect(revised.body.data).toMatchObject({
-      approvalTrack: 'CENTRAL',
-      statusCode: 'REVISED_PENDING_REVIEW',
-      currentStep: { roleCode: 'INSPECTOR', status: 'PENDING' },
-    });
-  });
+      const revised = await resubmit(location.province).expect(200);
+      expect(revised.body.data).toMatchObject({
+        approvalTrack: track,
+        statusCode: 'REVISED_PENDING_REVIEW',
+        currentStep: { roleCode: 'INSPECTOR', status: 'PENDING' },
+      });
+    },
+  );
 
   it('keeps a regional submission on the regional approval path through final approval', async () => {
     const id = await submitReport(regional);
@@ -504,21 +617,21 @@ async function submitReport(location: Location) {
   return Number(response.body.data.id);
 }
 
-function postReport(location: Location, user: Actor) {
+function postReport(location: Location, user: Actor, selectedParameterCode?: string) {
   return request(app)
     .post(endpoint)
     .auth(tokenFor(user), { type: 'bearer' })
-    .send(reportPayload(location));
+    .send(reportPayload(location, selectedParameterCode));
 }
 
-function reportPayload(location: Location) {
+function reportPayload(location: Location, selectedParameterCode = 'BOD') {
   return {
     factoryId: location.registration,
     factoryName: 'โรงงานทดสอบ',
     factoryRegistrationNo: location.registration,
     provinceName: location.province,
     connectedMeasurementPointId: location.pointId,
-    selectedParameterCode: 'BOD',
+    selectedParameterCode,
     reportRoundNo: 2,
     reportYear: 2569,
     measurements: [
@@ -604,7 +717,7 @@ function seedHistoricalReview(id: number) {
 }
 
 function factoryTables() {
-  const locations = [central, regional];
+  const locations = [central, regional, singBuri];
   return {
     cems_wpms_connected_measurement_points: locations.map((location) => ({
       id: location.pointId,
@@ -651,9 +764,8 @@ function factoryTables() {
       region: location.region,
     })),
     industrial_estates: [{ id: 1, name_th: 'นิคมทดสอบ', code: 'FIXTURE' }],
-    // The SQL fixture infers column affinity from seed values. MSSQL bit columns
-    // must round-trip as numbers instead of SQLite's truthy string '0'.
-    bod_cod_approval_steps: [{ id: -1, is_current: false }],
+    // Match SQL Server's integer and bit columns when the fixture infers column affinity.
+    bod_cod_approval_steps: [{ id: -1, step_no: -1, revision_no: -1, is_current: false }],
     user_factory_access: locations.map((location) => ({
       user_id: actor.operator.id,
       factory_id: location.factoryId,
