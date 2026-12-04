@@ -43,7 +43,7 @@ test('DCON device settings preserve the RTU field shape and use DCON_ASCII on th
   })
   try {
     const api = await server.ssrLoadModule('/src/pages/ConnectionRequestPage.jsx')
-    await t.test('oxygen correction is a per-channel draft and does not change the payload', () => {
+    await t.test('oxygen correction saves and reloads true and false for CEMS and WPMS', () => {
       for (const parameter of ['CO (ppm)', 'BOD (mg/l)']) {
         let rows = [api.createEmptyParameterMappingRow(parameter, 0)]
         assert.equal(rows[0].oxygenCorrection7Percent, false)
@@ -54,11 +54,35 @@ test('DCON device settings preserve the RTU field shape and use DCON_ASCII on th
         assert.ok(checkbox)
         checkbox.props.onChange({ target: { checked: true } })
         assert.equal(rows[0].oxygenCorrection7Percent, true)
-        assert.deepEqual(api.buildDeviceConfigChannels(rows, 'DEVICE01'), before)
+        const channels = api.buildDeviceConfigChannels(rows, 'DEVICE01')
+        assert.deepEqual(channels, before.map((channel) => ({ ...channel, oxygenCorrection7Percent: true })))
+        assert.equal(api.mapParameterMappingRows(channels)[0].oxygenCorrection7Percent, true)
         const html = renderToStaticMarkup(api.ConnectionParameterTable({ deviceCodeOptions: [], rows, setRows: () => {} }))
         assert.match(html, /type="checkbox"[^>]*checked=""/)
         assert.ok(html.indexOf('ค่า Offset') < html.indexOf('คำนวณ O₂ 7%', html.indexOf('ค่า Offset')))
         assert.equal(api.mapParameterMappingRows([{ parameter }])[0].oxygenCorrection7Percent, false)
+        checkbox.props.onChange({ target: { checked: false } })
+        assert.deepEqual(api.buildDeviceConfigChannels(rows, 'DEVICE01'), before)
+        assert.equal(api.mapParameterMappingRows(before)[0].oxygenCorrection7Percent, false)
+      }
+    })
+    await t.test('oxygen correction keeps device and parameter identity through raw and mapped responses', () => {
+      const channels = [
+        { deviceCode: 'P2002/01', dataType: 'COD (mg/l)', oxygenCorrection7Percent: true },
+        { deviceCode: 'P2002/02', dataType: 'COD (mg/l)', oxygenCorrection7Percent: false },
+        { deviceCode: 'P2002/02', dataType: 'BOD (mg/l)' },
+      ]
+      for (const data of [{ parameterMappings: channels }, { rawConfigs: { channels } }]) {
+        const rows = api.mapParameterMappingRows(api.getDeviceConfigParameterMappings(data))
+        assert.deepEqual(rows.map((row) => [row.deviceCode, row.parameter, row.oxygenCorrection7Percent]), [
+          ['P2002/01', 'COD (mg/l)', true], ['P2002/02', 'COD (mg/l)', false], ['P2002/02', 'BOD (mg/l)', false],
+        ])
+        const groups = ['P2002/01', 'P2002/02'].map((code) => api.buildDeviceConfigChannels(rows.filter((row) => row.deviceCode === code), code))
+        const payload = api.buildStructuredDeviceConfigPayload({ stationId: 'P2002', deviceItems: [], channelGroups: groups, statusManagement: {} })
+        assert.deepEqual(payload.config.channels.map((row) => row.oxygenCorrection7Percent), [true, false, false])
+      }
+      for (const value of [null, 'true', 1, undefined]) {
+        assert.equal(api.mapParameterMappingRows([{ parameter: 'COD (mg/l)', oxygenCorrection7Percent: value }])[0].oxygenCorrection7Percent, false)
       }
     })
     const values = {

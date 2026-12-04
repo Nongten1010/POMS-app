@@ -3885,7 +3885,7 @@ function mapParameterMappingRows(parameterMappings = [], parameterOptions = []) 
       scaleMax: mapping.scaleMax ?? '',
       gain: mapping.gain ?? '',
       offset: mapping.offset ?? '',
-      oxygenCorrection7Percent: false,
+      oxygenCorrection7Percent: mapping.oxygenCorrection7Percent === true,
       encodingData: encodingLabelMap[encodingData] ?? encodingData,
       status: mapping.status ?? '',
       testMode: false,
@@ -3941,7 +3941,6 @@ function ConnectionParameterTable({ deviceCodeOptions, connectionForms = [], row
       <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
         การเชื่อมต่อพารามิเตอร์
       </Typography>
-      <Alert severity="info">ตัวเลือกคำนวณ O₂ 7% ยังไม่บันทึกหรือส่งไปคำนวณ อยู่ระหว่างรอระบบรองรับ</Alert>
       <TableContainer sx={{ border: 1, borderColor: 'divider', overflowX: 'auto' }}>
         <Table size="small" sx={{ minWidth: 2124, ...borderedTableSx }}>
           <TableHead>
@@ -4918,6 +4917,7 @@ function buildDeviceConfigChannels(rows, deviceCode) {
       scaleMax: toNumberOrNull(row.scaleMax),
       gain: toNumberOrNull(row.gain),
       offset: toNumberOrNull(row.offset),
+      oxygenCorrection7Percent: row.oxygenCorrection7Percent === true,
       encoding: nullIfBlank(encodingCodeMap[row.encodingData] ?? row.encodingData),
       status: nullIfBlank(row.status),
     }))
