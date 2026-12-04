@@ -3850,6 +3850,7 @@ function createEmptyParameterMappingRow(parameter, index) {
     scaleMax: '',
     gain: '',
     offset: '',
+    oxygenCorrection7Percent: false,
     encodingData: '',
     status: '',
     testMode: false,
@@ -3884,6 +3885,7 @@ function mapParameterMappingRows(parameterMappings = [], parameterOptions = []) 
       scaleMax: mapping.scaleMax ?? '',
       gain: mapping.gain ?? '',
       offset: mapping.offset ?? '',
+      oxygenCorrection7Percent: false,
       encodingData: encodingLabelMap[encodingData] ?? encodingData,
       status: mapping.status ?? '',
       testMode: false,
@@ -3930,6 +3932,7 @@ function ConnectionParameterTable({ deviceCodeOptions, connectionForms = [], row
     { label: 'Scale max', width: 108 },
     { label: 'ค่า Gain', width: 108 },
     { label: 'ค่า Offset', width: 108 },
+    { label: 'คำนวณ O₂ 7%', width: 150 },
     { label: 'Encoding data', width: 230 },
   ]
 
@@ -3938,8 +3941,9 @@ function ConnectionParameterTable({ deviceCodeOptions, connectionForms = [], row
       <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
         การเชื่อมต่อพารามิเตอร์
       </Typography>
+      <Alert severity="info">ตัวเลือกคำนวณ O₂ 7% ยังไม่บันทึกหรือส่งไปคำนวณ อยู่ระหว่างรอระบบรองรับ</Alert>
       <TableContainer sx={{ border: 1, borderColor: 'divider', overflowX: 'auto' }}>
-        <Table size="small" sx={{ minWidth: 1974, ...borderedTableSx }}>
+        <Table size="small" sx={{ minWidth: 2124, ...borderedTableSx }}>
           <TableHead>
             <TableRow>
               {columns.map((column) => (
@@ -4081,6 +4085,13 @@ function ConnectionParameterTable({ deviceCodeOptions, connectionForms = [], row
                       value={row.offset}
                       onChange={(event) => updateRow(index, 'offset', event.target.value)}
                       fullWidth
+                    />
+                  </TableCell>
+                  <TableCell align="center" sx={{ minWidth: 150 }}>
+                    <Checkbox
+                      checked={row.oxygenCorrection7Percent === true}
+                      onChange={(event) => updateRow(index, 'oxygenCorrection7Percent', event.target.checked)}
+                      slotProps={{ input: { 'aria-label': `คำนวณ O₂ 7% ${row.parameter}` } }}
                     />
                   </TableCell>
                   <TableCell sx={{ minWidth: 230 }}>

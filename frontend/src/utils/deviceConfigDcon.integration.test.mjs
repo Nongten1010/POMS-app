@@ -43,6 +43,24 @@ test('DCON device settings preserve the RTU field shape and use DCON_ASCII on th
   })
   try {
     const api = await server.ssrLoadModule('/src/pages/ConnectionRequestPage.jsx')
+    await t.test('oxygen correction is a per-channel draft and does not change the payload', () => {
+      for (const parameter of ['CO (ppm)', 'BOD (mg/l)']) {
+        let rows = [api.createEmptyParameterMappingRow(parameter, 0)]
+        assert.equal(rows[0].oxygenCorrection7Percent, false)
+        const before = api.buildDeviceConfigChannels(rows, 'DEVICE01')
+        const table = api.ConnectionParameterTable({ deviceCodeOptions: [], rows, setRows: (update) => { rows = update(rows) } })
+        const walk = (node) => !isValidElement(node) ? [] : [node, ...Children.toArray(node.props.children).flatMap(walk)]
+        const checkbox = walk(table).find((node) => node.props.slotProps?.input?.['aria-label'] === `คำนวณ O₂ 7% ${parameter}`)
+        assert.ok(checkbox)
+        checkbox.props.onChange({ target: { checked: true } })
+        assert.equal(rows[0].oxygenCorrection7Percent, true)
+        assert.deepEqual(api.buildDeviceConfigChannels(rows, 'DEVICE01'), before)
+        const html = renderToStaticMarkup(api.ConnectionParameterTable({ deviceCodeOptions: [], rows, setRows: () => {} }))
+        assert.match(html, /type="checkbox"[^>]*checked=""/)
+        assert.ok(html.indexOf('ค่า Offset') < html.indexOf('คำนวณ O₂ 7%', html.indexOf('ค่า Offset')))
+        assert.equal(api.mapParameterMappingRows([{ parameter }])[0].oxygenCorrection7Percent, false)
+      }
+    })
     const values = {
       comPort: 'COM3', slaveId: '7', baudRate: '9600', parity: 'None',
       stopBits: '1', dataBits: '8', quantity: '2', measureMin: '0', measureMax: '200',
