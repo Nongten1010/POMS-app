@@ -64,6 +64,7 @@ describe('device configuration protocol replacement', () => {
         data_type: 'CO (ppm)',
         address_id: 3,
         test_mode: 0,
+        oxygen_correction_7_percent: 0,
         value_range_json: null,
         alert_low: null,
         alert_high: null,

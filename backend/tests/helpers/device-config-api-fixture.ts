@@ -142,6 +142,7 @@ export async function createDeviceConfigApiFixture() {
         'scale_max',
         'gain',
         'offset_value',
+        'oxygen_correction_7_percent',
         'encoding',
         'parameter_status',
         'created_by',

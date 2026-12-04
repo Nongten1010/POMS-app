@@ -80,6 +80,7 @@ describe('S2014 device configuration read-save roundtrip', () => {
             data_type: parameter,
             address_id: copy === 0 ? addresses[index] : null,
             test_mode: 0,
+            oxygen_correction_7_percent: 0,
             value_range_json: null,
             alert_low: null,
             alert_high: null,

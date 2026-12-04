@@ -732,6 +732,7 @@ export interface DeviceConfigPayloadDTO {
     alertHigh?: number | null;
     valueFormat?: string | null;
     offset: number | null;
+    oxygenCorrection7Percent: boolean;
     encoding?: string | null;
     status?: string | null;
   }>;
@@ -819,6 +820,7 @@ export interface DeviceConfigFormParameterMappingDTO {
   scaleMax: string;
   gain: string;
   offset: string;
+  oxygenCorrection7Percent: boolean;
   encodingData: string;
   status: string;
 }

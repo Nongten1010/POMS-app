@@ -59,6 +59,7 @@ describe('integration device configs route', () => {
           parameterUnit: 'ppm',
           valueRange: { min: 0, max: 200 },
           testMode: false,
+          oxygenCorrection7Percent: false,
           alertLow: 50,
           alertHigh: 180,
           valueFormat: 'MEASUREMENT_VALUE',
