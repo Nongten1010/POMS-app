@@ -437,6 +437,35 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
         if (process.env.BOD_COD_PDF_DIR) await writeFile(join(process.env.BOD_COD_PDF_DIR, `${name}.pdf`), bytes)
       }
     })
+    await t.test('analysis method and brand wrap without overlapping following fields', async () => {
+      globalThis.fetch = async (url) => new Response(await readFile(new URL(`../assets/fonts/${String(url).includes('-Bold') ? 'THSarabunNew-Bold.ttf' : 'THSarabunNew.ttf'}`, import.meta.url)))
+      for (const repeats of [1, 30]) {
+        const analysisMethod = 'Standard Methods for the Examination of Water and Wastewater, APHA, AWWA & WEF, 24th edition, 5220 D. '.repeat(repeats)
+        const deviceBrand = 'เครื่องตรวจวัดคุณภาพน้ำ ยี่ห้อทดสอบ\nรุ่นสำหรับการวิเคราะห์ในห้องปฏิบัติการ'
+        const drawn = []
+        const originalDraw = pdf.BodCodPdfLayout.prototype.drawText
+        pdf.BodCodPdfLayout.prototype.drawText = function (value, x, y, options = {}) {
+          drawn.push({ value, y, page: this.pdfDoc.getPageCount(), right: x + this.textWidth(value, options.size, options.bold) })
+          return originalDraw.call(this, value, x, y, options)
+        }
+        let bytes
+        try {
+          bytes = await pdf.createBodCodReportPdf({ ...page.mapBodCodReportDetail(fixture), analysisMethod, deviceBrand })
+        } finally { pdf.BodCodPdfLayout.prototype.drawText = originalDraw }
+        const start = drawn.findIndex((item) => item.value === 'วิธีวิเคราะห์ทดสอบในห้องปฏิบัติการ :')
+        const brand = drawn.findIndex((item) => item.value === 'รายละเอียดของเครื่องมือหรือเครื่องอุปกรณ์พิเศษฯ ยี่ห้อ (Brand) :')
+        const end = drawn.findIndex((item) => item.value === 'รุ่น (Model) :')
+        for (const [from, to, expected] of [[start, brand, analysisMethod], [brand, end, deviceBrand]]) {
+          const lines = drawn.slice(from + 1, to)
+          assert.ok(lines.length > 1)
+          assert.equal(lines.map((item) => item.value).join('').replace(/\s/g, ''), expected.replace(/\s/g, ''))
+          assert.ok(lines.every((item) => item.right <= 595.28 - 46 && item.y >= 42))
+          const last = lines.at(-1)
+          assert.ok(drawn[to].page > last.page || drawn[to].y <= last.y - 18)
+        }
+        if (process.env.BOD_COD_PDF_DIR) await writeFile(join(process.env.BOD_COD_PDF_DIR, `analysis-${repeats}.pdf`), bytes)
+      }
+    })
     await t.test('business activity wraps without overlapping later fields, tables or signatures', async () => {
       globalThis.fetch = async (url) => new Response(await readFile(new URL(`../assets/fonts/${String(url).includes('-Bold') ? 'THSarabunNew-Bold.ttf' : 'THSarabunNew.ttf'}`, import.meta.url)))
       const longActivity = 'ผลิตสารเคมีสำหรับใช้ในอุตสาหกรรมและผลิตภัณฑ์พลาสติก รวมถึงการแปรรูปวัตถุดิบและการบำบัดน้ำเสียจากกระบวนการผลิต'

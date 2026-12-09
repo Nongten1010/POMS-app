@@ -711,6 +711,21 @@ function drawMainFormFields(layout, report = {}) {
   const next = (gap = rowGap) => {
     y -= gap
   }
+  const wrappedLine = (label, value) => {
+    const labelText = `${label} :`
+    const valueX = x + layout.textWidth(labelText, textSizes.body) + 5
+    const lines = displayText(value).split(/\r?\n/)
+      .flatMap((text) => layout.wrapText(text, right - valueX - 4, textSizes.body))
+    lines.forEach((text, index) => {
+      layout.y = y
+      layout.ensureSpace(rowGap)
+      y = layout.y
+      if (index === 0) layout.drawText(labelText, x, y, { size: textSizes.body })
+      layout.drawDottedLine(valueX, right, y - 2)
+      layout.drawText(text, valueX + 2, y, { size: textSizes.body })
+      next()
+    })
+  }
 
   line('ชื่อบริษัท', report.factoryName, x, right)
   next()
@@ -744,10 +759,11 @@ function drawMainFormFields(layout, report = {}) {
   line('ทะเบียนห้องปฏิบัติการ', report.laboratoryRegistration, x, midX - 8)
   line('เลขที่ใบรายงานผลวิเคราะห์', report.labReportNo, midX + 8, right)
   next()
-  line('วิธีวิเคราะห์ทดสอบในห้องปฏิบัติการ', report.analysisMethod, x, right)
-  next()
-  line('รายละเอียดของเครื่องมือหรือเครื่องอุปกรณ์พิเศษฯ ยี่ห้อ (Brand)', report.deviceBrand, x, right)
-  next()
+  wrappedLine('วิธีวิเคราะห์ทดสอบในห้องปฏิบัติการ', report.analysisMethod)
+  wrappedLine('รายละเอียดของเครื่องมือหรือเครื่องอุปกรณ์พิเศษฯ ยี่ห้อ (Brand)', report.deviceBrand)
+  layout.y = y
+  layout.ensureSpace(rowGap + 34)
+  y = layout.y
   line('รุ่น (Model)', report.deviceModel, x, midX - 8)
   line('หมายเลขเครื่อง (Serial No.)', report.serialNo, midX + 8, right)
   next()
