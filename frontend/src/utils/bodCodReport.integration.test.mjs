@@ -486,6 +486,10 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
           pdf.BodCodPdfLayout.prototype.drawText = originalDrawText
         }
         const start = drawn.findIndex((item) => item.value === 'ประกอบกิจการ :')
+        const expectedRightColumnX = 46 + ((595.28 - 46 - 46) * 0.55) - 60 + 8
+        for (const label of ['ประกอบกิจการ :', 'ทะเบียนเจ้าหน้าที่ :', 'เลขที่ใบรายงานผลวิเคราะห์ :', 'หมายเลขเครื่อง (Serial No.) :']) {
+          assert.ok(Math.abs(drawn.find((item) => item.value === label).x - expectedRightColumnX) < 0.01, `${label} moves left by 60pt`)
+        }
         const end = drawn.findIndex((item) => item.value === 'สถานที่ตั้ง :')
         const activityLines = drawn.slice(start + 1, end)
         assert.equal(activityLines.map((item) => item.value).join('').replace(/\s/g, ''), businessActivity.replace(/\s/g, ''), name)
