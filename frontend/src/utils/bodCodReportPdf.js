@@ -698,7 +698,7 @@ function drawResultNoticeContact(layout, isCentral, x, right, y) {
 function drawMainFormFields(layout, report = {}) {
   const x = layout.margin.left
   const right = layout.width - layout.margin.right
-  const midX = x + ((right - x) * 0.55) - 60
+  const midX = x + ((right - x) * 0.55) - 37.5
   const rowGap = 18
   let y = layout.y
 
