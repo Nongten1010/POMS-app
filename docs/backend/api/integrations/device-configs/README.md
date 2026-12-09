@@ -181,6 +181,7 @@ Migration `0144_track_device_config_request_source.ts` เพิ่ม `source_r
 | `scaleMax` | number | Yes | Scale max; ใช้ได้ทุก `valueFormat`/protocol รับค่าติดลบและทศนิยม รักษา `0`; ไม่ตั้งค่าเป็น `null` |
 | `gain` | number | Yes | ค่า Gain; ใช้ได้ทุก `valueFormat`/protocol รับค่าติดลบและทศนิยม รักษา `0`; ไม่ตั้งค่าเป็น `null` |
 | `offset` | number | Yes | offset; storage รองรับ `null` |
+| `oxygenCorrection7Percent` | boolean | No | ค่าที่บันทึกไว้สำหรับเปิดการคำนวณ O₂ 7% รายพารามิเตอร์ของอุปกรณ์ทั้ง CEMS และ WPMS ข้อมูลเดิมที่ไม่มีค่าเป็น `false` |
 | `encoding` | string | Yes | encoding ของ channel |
 | `standardCriteria` | number \| string | Yes | `standardValue` ตามประกาศ อก.; แปลงเป็น number เมื่อทำได้ |
 | `eiaCriteria` | number \| string | Yes | `standardValue` ตาม EIA; แปลงเป็น number เมื่อทำได้ |
@@ -253,6 +254,7 @@ Migration `0144_track_device_config_request_source.ts` เพิ่ม `source_r
         "scaleMax": null,
         "gain": null,
         "offset": null,
+        "oxygenCorrection7Percent": true,
         "encoding": null,
         "standardCriteria": 120,
         "eiaCriteria": null,
@@ -311,6 +313,7 @@ Migration `0144_track_device_config_request_source.ts` เพิ่ม `source_r
 - Modbus TCP อ่าน `quantity` และ `readFunction` จากระดับอุปกรณ์ ส่วน `valueFormat`, `scaleMin`, `scaleMax`, `gain`, `offset` และ `encoding` อยู่ระดับพารามิเตอร์. `readFunction: null` หมายถึงยังไม่ได้ตั้งค่า API ไม่เลือก `READ_INPUT` หรือ `READ_HOLDING` ให้อัตโนมัติ
 - `valueFormat: "16bit"` คือรูปแบบ 16 bit Resolution; อ่าน encoding ที่บันทึกคู่กัน และไม่อนุมาน signedness/endian จากชื่อ `16bit` เพียงอย่างเดียว
 - Scale/Gain เป็นค่าตั้งค่าที่ส่งต่อจากระบบ API นี้ไม่คำนวณค่าตรวจวัดและยังไม่กำหนดสูตรการแปลงจากชื่อ field; ไม่ใช้ `null` แทน `0` และไม่สมมติ `gain = 1` เมื่อไม่มีค่า
+- Worker ใช้ `parameterConfigs[].oxygenCorrection7Percent` ของแต่ละอุปกรณ์และพารามิเตอร์ ค่า `true` เปิดการคำนวณ O₂ 7% และ `false` ปิดการคำนวณ ช่อง `oxygenOrExcessAir` เป็นข้อมูลการรายงานค่าจากเครื่องมือตรวจวัดแยกต่างหาก
 - เมื่อเริ่มงานใหม่หรือ config เปลี่ยน ให้โหลด config ล่าสุดตามรอบที่ตกลงกับระบบ; ไม่ใช้ cached config เก่าของ Test mode หรือคำขอที่ยกเลิกต่อ. พบ `404` ให้หยุดใช้ config เดิมของจุดนั้นและตรวจสถานะ; `200` พร้อม arrays ว่างหมายถึงจุดยังใช้ได้แต่ไม่มี config ที่ใช้งานได้
 - `testMode` คืน `false` เสมอ; โปรแกรมส่งค่าต้องเลิกใช้ cached flag เดิมที่นำค่าใหม่ไป `_data_test`. API นี้เป็นการดึง config แบบ `GET` และไม่มี body สำหรับส่งค่าตรวจวัดเข้า
 - Consumer เดิมที่กำหนด `comPort` เป็น number/null ต้องรองรับชื่อพอร์ตแบบ string ก่อนใช้ serial config ใหม่ ดู [การเปลี่ยนผ่านของ COM port](../../CHANGELOG.md#integration-device-config-serial-port)
@@ -328,7 +331,7 @@ Migration `0144_track_device_config_request_source.ts` เพิ่ม `source_r
 }
 ```
 
-กติกานี้ใช้กับทั้ง `/api/v1/integrations/device-configs/:stationId` และ annual path `/api/v1/integrations/device-configs/:stationId/:buddhistYear` ซึ่งอ่าน contract เดียวกัน เช่น `WEMS-0003/2571`. ต้องรัน migrations ที่ยังไม่เคยใช้ตามลำดับ โดยเฉพาะ `0144_track_device_config_request_source`, `0146_retire_device_channel_test_mode`, `0147_allow_serial_ascii_device_protocol` และ `0148_add_device_channel_scale_and_gain` ก่อนเปิด backend รุ่นนี้ ดูรายละเอียดการบันทึกที่ [สัญญาตั้งค่าอุปกรณ์](../../menus/connection-requests/device-configs.md)
+กติกานี้ใช้กับทั้ง `/api/v1/integrations/device-configs/:stationId` และ annual path `/api/v1/integrations/device-configs/:stationId/:buddhistYear` ซึ่งอ่าน contract เดียวกัน เช่น `WEMS-0003/2571`. ต้องรัน migrations ที่ยังไม่เคยใช้ตามลำดับก่อนเปิด backend รุ่นนี้ ได้แก่ `0144_track_device_config_request_source`, `0146_retire_device_channel_test_mode`, `0147_allow_serial_ascii_device_protocol`, `0148_add_device_channel_scale_and_gain` และ `0163_add_oxygen_correction_to_device_measurement_channels` สำหรับตัวเลือก O₂ 7% ดูรายละเอียดการบันทึกที่ [สัญญาตั้งค่าอุปกรณ์](../../menus/connection-requests/device-configs.md)
 
 ### Errors
 

@@ -184,6 +184,13 @@ const testModeResponseField: OpenApiObject = {
   default: false,
   description: retiredTestModeDescription,
 };
+const oxygenCorrection7PercentField: OpenApiObject = {
+  type: 'boolean',
+  default: false,
+  example: true,
+  description:
+    'เปิดการคำนวณ O₂ 7% ใน Worker สำหรับพารามิเตอร์ของอุปกรณ์นี้ ใช้กับ CEMS และ WPMS ข้อมูลเดิมหรือการบันทึกโดยละฟิลด์ใช้ false',
+};
 const deviceConfigIdentityDescription =
   'เมื่อมี deviceCode ใช้ (stationId, deviceCode) เป็น identity ภายในคำขอหรือชุดปัจจุบันเดียวกัน; protocol เปลี่ยนได้และการบันทึกจะแทนที่ config กับ channels เก่าของอุปกรณ์นั้นแม้ต่าง protocol. เมื่อ deviceCode เป็น null ยังคงแยกตาม (stationId, protocol, null). ห้ามส่ง identity ซ้ำใน batch เดียวกัน: 400 BAD_REQUEST';
 const deviceChannelUniquenessDescription =
@@ -194,12 +201,12 @@ const serialAndReadFunctionDescription =
   'SERIAL_ASCII แยกจาก DCON_ASCII และใช้ serial settings เดิม; device address ใช้ settings.slaveId. MODBUS_RTU / MODBUS_TCP รองรับ settings.readFunction = READ_INPUT หรือ READ_HOLDING แบบ optional; ไม่รับ null/สตริงว่าง ไม่มี default และละ property เมื่อไม่เลือก. GET คืน values.readFunction เมื่อบันทึกไว้และไม่เพิ่มให้ protocol อื่น. ต้องรัน migration 0147_allow_serial_ascii_device_protocol ก่อนใช้งาน';
 const deviceScalingDescription =
   'valueFormat รองรับ 16bit โดยคงตัวเลือกเดิม; scaleMin, scaleMax, gain เป็น number/null แบบ optional สำหรับทุกรูปแบบค่า รับทศนิยมและค่าติดลบ รักษา 0 และไม่ส่งจะเก็บ null. MODBUS_TCP รองรับ settings.quantity เป็น number/null เช่นเดียวกับ RTU. เก็บ/คืนค่าโดยไม่คำนวณ Scale/Gain; ต้องรัน migration 0148_add_device_channel_scale_and_gain ก่อนใช้งาน';
-const deviceConfigWriteDescription = `${deviceConfigIdentityDescription}. ${deviceChannelUniquenessDescription}. ${retiredTestModeDescription}. ${serialAndReadFunctionDescription}. ${deviceScalingDescription}. settings.dbPass = ******** รักษารหัสจริงได้เฉพาะ active config ที่ stationId + protocol + deviceCode ตรงกัน; เมื่อเปลี่ยน protocol แล้วไม่มีรหัสที่ตรงกัน ต้องกรอกรหัสจริงใหม่ มิฉะนั้นตอบ 400 BAD_REQUEST`;
+const deviceConfigWriteDescription = `${deviceConfigIdentityDescription}. ${deviceChannelUniquenessDescription}. ${retiredTestModeDescription}. ${serialAndReadFunctionDescription}. ${deviceScalingDescription}. oxygenCorrection7Percent รับเฉพาะ boolean ที่ channels[], configs[].channels[] หรือ config.channels[] การละฟิลด์เมื่อบันทึกใช้ false. settings.dbPass = ******** รักษารหัสจริงได้เฉพาะ active config ที่ stationId + protocol + deviceCode ตรงกัน; เมื่อเปลี่ยน protocol แล้วไม่มีรหัสที่ตรงกัน ต้องกรอกรหัสจริงใหม่ มิฉะนั้นตอบ 400 BAD_REQUEST`;
 const requestDeviceConfigReplacementDescription =
   'แทนที่อุปกรณ์ทั้งหมดของแต่ละ stationId ที่ส่งมา ทั้ง config เดี่ยว, configs[] และ config.device[]; ต้องส่งอุปกรณ์/channels/schedules ที่ต้องการเก็บให้ครบทุกครั้ง. อุปกรณ์ที่ไม่ส่งมาจะถูก soft delete พร้อม channels ทั้ง request snapshot ของคำขอนี้และ current settings ใน transaction เดียวกัน; ไม่แก้ snapshot ของคำขออื่นหรือ station ที่ไม่ส่งมา. ส่ง P0002/01 ตัวเดียวหลังเคยมี P0002/01 และ P0002/02 จะเหลือเฉพาะ P0002/01; Worker ไม่คืน current config ที่ลบไปแล้ว. configs: [] หรือ config.device: [] ตอบ 400 VALIDATION_ERROR และไม่ลบข้อมูล';
 const deviceConfigBadRequestResponse: OpenApiObject = {
   description:
-    '400 VALIDATION_ERROR เมื่อพารามิเตอร์ซ้ำภายในอุปกรณ์, readFunction ของ Modbus ไม่ใช่ READ_INPUT/READ_HOLDING (รวม null/สตริงว่าง), scaleMin/scaleMax/gain หรือ quantity ของ Modbus ไม่ใช่ number/null หรือโครงสร้าง payload ไม่ถูกต้อง; 400 BAD_REQUEST เมื่อ identity อุปกรณ์ซ้ำใน batch, station/parameter ไม่อยู่ในขอบเขตคำขอ หรือไม่มีรหัสฐานข้อมูลจริงให้รักษา',
+    '400 VALIDATION_ERROR เมื่อพารามิเตอร์ซ้ำภายในอุปกรณ์, readFunction ของ Modbus ไม่ใช่ READ_INPUT/READ_HOLDING (รวม null/สตริงว่าง), scaleMin/scaleMax/gain หรือ quantity ของ Modbus ไม่ใช่ number/null, oxygenCorrection7Percent ของ channel ที่จะบันทึกไม่ใช่ boolean หรือโครงสร้าง payload ไม่ถูกต้อง; 400 BAD_REQUEST เมื่อ identity อุปกรณ์ซ้ำใน batch, station/parameter ไม่อยู่ในขอบเขตคำขอ หรือไม่มีรหัสฐานข้อมูลจริงให้รักษา',
   content: {
     'application/json': {
       schema: schemaRef('ErrorEnvelope'),
@@ -305,7 +312,7 @@ const currentDeviceConfigFormSchema: OpenApiObject = {
             'หนึ่ง mapping ต่อพารามิเตอร์พร้อมหน่วยของแต่ละอุปกรณ์; พารามิเตอร์เดียวกันจากคนละอุปกรณ์ยังคงอยู่',
           items: {
             type: 'object',
-            required: ['testMode'],
+            required: ['testMode', 'oxygenCorrection7Percent'],
             properties: {
               configId: {
                 type: 'integer',
@@ -315,6 +322,10 @@ const currentDeviceConfigFormSchema: OpenApiObject = {
               deviceCode: { type: 'string' },
               parameter: { type: 'string' },
               testMode: testModeResponseField,
+              oxygenCorrection7Percent: {
+                ...oxygenCorrection7PercentField,
+                description: 'ค่าที่บันทึกไว้ หรือ false สำหรับข้อมูลเดิมและแถวที่ยังไม่ได้ตั้งค่า',
+              },
               valueFormat: {
                 type: 'string',
                 description:
@@ -1212,7 +1223,14 @@ const protocolExamples: Record<string, OpenApiObject> = {
       quantity: 4,
     },
     channels: [
-      { dataType: 'CO (ppm)', valueFormat: '16bit', scaleMin: -1.5, scaleMax: 100, gain: 0.25 },
+      {
+        dataType: 'CO (ppm)',
+        valueFormat: '16bit',
+        scaleMin: -1.5,
+        scaleMax: 100,
+        gain: 0.25,
+        oxygenCorrection7Percent: true,
+      },
     ],
   },
 };
@@ -2700,6 +2718,7 @@ const componentSchemas: Record<string, OpenApiObject> = {
         example: 0.25,
       },
       offset: { type: 'number', nullable: true },
+      oxygenCorrection7Percent: oxygenCorrection7PercentField,
       encoding: { type: 'string', nullable: true },
       status: {
         type: 'string',
@@ -2792,7 +2811,7 @@ const componentSchemas: Record<string, OpenApiObject> = {
   DeviceChannelResponse: {
     type: 'object',
     additionalProperties: true,
-    required: ['dataType', 'testMode'],
+    required: ['dataType', 'testMode', 'oxygenCorrection7Percent'],
     properties: {
       deviceCode: { type: 'string' },
       addressId: { type: 'number', nullable: true },
@@ -2806,6 +2825,7 @@ const componentSchemas: Record<string, OpenApiObject> = {
       scaleMax: { type: 'number', nullable: true, example: 100 },
       gain: { type: 'number', nullable: true, example: 0.25 },
       offset: { type: 'number', nullable: true },
+      oxygenCorrection7Percent: oxygenCorrection7PercentField,
       encoding: { type: 'string', nullable: true },
       status: { type: 'string', nullable: true },
     },

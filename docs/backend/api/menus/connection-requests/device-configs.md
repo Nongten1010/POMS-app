@@ -247,8 +247,23 @@ GET ทั้งสอง endpoint คืน `connectionForms[].type: "DCON"`, `
 | `scaleMax` | number | No | Yes | Scale max; รับทศนิยมและค่าติดลบ ไม่ส่งเก็บ `null` และรักษา `0` |
 | `gain` | number | No | Yes | ค่า Gain; รับทศนิยมและค่าติดลบ ไม่ส่งเก็บ `null` และรักษา `0` |
 | `offset` | number | No | Yes | offset ของค่าที่อ่าน |
+| `oxygenCorrection7Percent` | boolean | No | No | เปิดการคำนวณ O₂ 7% ใน Worker สำหรับพารามิเตอร์ของอุปกรณ์นี้ ละฟิลด์ใช้ `false` |
 | `encoding` | string | No | Yes | รูปแบบ encoding; backend ไม่ตรวจ enum เชิง business |
 | `status` | enum string | No | Yes | `Normal`, `Calibration`, `Defective`, `Maintenance`, `Start up`, `Shut Down`, `No Discharge`, `Turnaround` หรือ `Etc.` |
+
+### ตัวเลือกคำนวณ O₂ 7%
+
+ใช้ได้กับ CEMS และ WPMS แยกตามพารามิเตอร์ของแต่ละอุปกรณ์ ส่ง `oxygenCorrection7Percent` ใน `channels[]` สำหรับ config เดี่ยว, `configs[].channels[]` สำหรับ batch หรือ `config.channels[]` สำหรับ form payload รูปแบบหลายอุปกรณ์จับคู่ channel กับอุปกรณ์ด้วย `deviceCode` ตามกติกาเดิม
+
+ส่ง JSON boolean `true` หรือ `false` เท่านั้น ค่าชนิด `null`, สตริง และตัวเลขใน channel ที่จะบันทึกตอบ `400 VALIDATION_ERROR` สำหรับ form payload ระบบจับคู่ channel กับอุปกรณ์ก่อนตรวจชนิดข้อมูล เมื่อแทนที่ config แล้วละฟิลด์ ค่าของแถวนั้นจะเป็น `false` รวมกรณีที่เคยบันทึกเป็น `true` ข้อมูลเดิมที่ยังไม่มีค่าจะอ่านเป็น `false`
+
+ผล POST คืนค่าที่บันทึกใน `data.channels[]` หรือ `data[].channels[]` เมื่อได้ผลหลายสถานี ผล GET คืน boolean ใน `data.parameterMappings[]` และ `data.rawConfigs.channels[]` โดยแถว prefill ที่ยังไม่มีการตั้งค่าเป็น `false` ส่วน config ที่แนบกับรายละเอียดคำขอหรือจุดตรวจวัดจะคืน boolean ใน `deviceConfigs[].channels[]`
+
+เมื่อ frontend เปิดเชื่อมต่อ API ให้ใช้ boolean สำหรับเติมค่า checkbox และส่ง `true` หรือ `false` ตามตัวเลือกที่ผู้ใช้บันทึก Backend เก็บและส่งต่อค่านี้ให้ [Integration API ของ Worker](../../integrations/device-configs/README.md#parameterconfigs) ซึ่งใช้กำหนดว่าจะคำนวณ O₂ 7% สำหรับพารามิเตอร์นั้นหรือไม่
+
+ก่อนใช้ backend รุ่นนี้ ให้รัน [migration 0163](../../../../../backend/src/db/migrations/0163_add_oxygen_correction_to_device_measurement_channels.ts) เพื่อเพิ่ม `oxygen_correction_7_percent` ใน `device_measurement_channels` โดยมีค่าเริ่มต้น `false` การ rollback จะหยุดหากยังมี channel ที่เปิดตัวเลือกนี้ รวมถึงแถวประวัติ
+
+ดูพฤติกรรมการบันทึกและอ่านค่าจาก [ชุดทดสอบ HTTP](../../../../../backend/tests/unit/device-config-oxygen-correction.api.test.ts)
 
 ### 16 bit Resolution, Scale และ Gain
 
@@ -384,11 +399,13 @@ GET /api/v1/cems-wpms-requests/101/device-configs?stationId=CEMS-0001%2F2569
 | `data.connectionForms[].values` | object | No | ค่า `settings` ในรูปแบบ string สำหรับ form; ค่า `null` แสดงเป็น `""` |
 | `data.parameterMappings` | object[] | No | ค่า prefill ของ channel; ค่า nullable แสดงเป็น `""` |
 | `data.parameterMappings[].testMode` | boolean | No | คืน `false` เสมอ รวม config เก่าที่เคยเก็บ `true` |
+| `data.parameterMappings[].oxygenCorrection7Percent` | boolean | No | ค่าที่บันทึกไว้สำหรับ checkbox หรือ `false` เมื่อข้อมูลเดิมหรือแถว prefill ยังไม่มีค่า |
 | `data.parameterMappings[].valueFormat` | string | No | `16bit` คืน code เดิมให้ frontend แสดง `16 bit Resolution`; label ของตัวเลือกเดิมไม่เปลี่ยน |
 | `data.parameterMappings[].scaleMin`, `scaleMax`, `gain` | string | No | ตัวเลขเป็น string; 0 เป็น `"0"` และ null/ไม่มีค่าเป็น `""` |
 | `data.statusManagement` | object | No | ค่า prefill สถานะ; ใช้ default `Normal` เมื่อไม่มีค่าที่บันทึก |
 | `data.rawConfigs` | object | No | config รูปแบบ machine-readable ซึ่งรักษา `null` ไว้ |
 | `data.rawConfigs.channels[].testMode` | boolean | No | คืน `false` เสมอใน machine-readable config |
+| `data.rawConfigs.channels[].oxygenCorrection7Percent` | boolean | No | ค่าที่บันทึกไว้ของแต่ละพารามิเตอร์ ข้อมูลเดิมที่ไม่มีค่าเป็น `false` |
 | `data.testResults` | unknown[] | No | ผลทดสอบการเชื่อมต่อ; ปัจจุบันคืน array |
 
 ### Success Response Example
@@ -785,6 +802,7 @@ Response ใช้ schema เดียวกับ [GET ของ request](#succ
         "testMode": true,
         "valueFormat": null,
         "offset": null,
+        "oxygenCorrection7Percent": true,
         "encoding": null,
         "status": null
       }
@@ -842,6 +860,7 @@ Response ใช้ schema เดียวกับ [POST ของ request](#suc
         "testMode": false,
         "valueFormat": null,
         "offset": null,
+        "oxygenCorrection7Percent": true,
         "encoding": null,
         "status": null
       }

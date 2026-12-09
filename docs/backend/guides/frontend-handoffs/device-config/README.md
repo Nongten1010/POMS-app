@@ -35,6 +35,7 @@ docs/backend/guides/frontend-handoffs/device-config/README.md
 | --- | --- | --- |
 | [ตั้งสถานะหลายช่วง](./status-schedules.md) | P0 | แก้ local datetime format, enum, payload, overlap และ load/save schedules |
 | [Device settings และ parameter channels](./device-settings-and-channels.md) | P0/P1 | ตรวจ nullable fields, dropdown mappings, table names และ `POMS_BOX` |
+| [คำนวณ O₂ 7% รายพารามิเตอร์](./oxygen-correction-7-percent.md) | เมื่อ Backend พร้อม | เชื่อม checkbox กับ API และตรวจการบันทึกแยกตามอุปกรณ์ |
 | [Validation และ error handling](./validation-and-errors.md) | P0 | ทำ client validation และแสดง `error.issues[]`/`error.details` ตรง field |
 | [Test checklist](./test-checklist.md) | Release gate | ทดสอบทั้ง request endpoint และ connected-point endpoint |
 
