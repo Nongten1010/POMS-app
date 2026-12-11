@@ -39,12 +39,31 @@ interface RegisteredParameterRow {
   instruments_json?: string | null;
 }
 
+interface StationParametersRow extends RegisteredParameterRow {
+  stationId: string;
+}
+
+interface HomeHourlyTableTypeRow {
+  dateType: string | null;
+  timeType: string | null;
+}
+
+interface RequestedHomeHourlyTableTypeRow extends HomeHourlyTableTypeRow {
+  ordinal: number;
+}
+
 interface LatestTimestampRow {
   cdate: unknown;
   ctime: unknown;
 }
 
+type HomeHourlyTableFormat = 'native' | 'legacy';
+type HomeHourlyRows = { rows: Record<string, unknown>[]; tableName: string };
 type TimestampPredicateValue = string | number | boolean | null;
+
+const HOME_LOOKUP_BATCH_SIZE = 64;
+const HOME_NATIVE_BATCH_SIZE = 8;
+const HOME_STATION_ORDINAL = '__poms_home_hour_packet_ordinal';
 
 export const parameterValuesRepository = {
   tableName(stationId: string, interval: ParameterValueInterval): string {
@@ -52,25 +71,40 @@ export const parameterValuesRepository = {
   },
 
   async tableExists(tableName: string): Promise<boolean> {
-    const row = await parameterTableQuery(tableName).first('t.object_id');
+    const row = await parameterTablesQuery().where('t.name', tableName).first('t.object_id');
     return Boolean(row);
   },
 
-  async homeHourlyTableFormat(tableName: string): Promise<'native' | 'legacy' | null> {
-    const table = await parameterTableQuery(tableName)
-      .leftJoin('sys.columns as d', function joinDateColumn() {
-        this.on('d.object_id', 't.object_id').andOnVal('d.name', 'cdate');
-      })
-      .leftJoin('sys.columns as c', function joinTimeColumn() {
-        this.on('c.object_id', 't.object_id').andOnVal('c.name', 'ctime');
-      })
-      .first<{ dateType: string | null; timeType: string | null }>(
-        parameterSourceDb.raw('TYPE_NAME(d.system_type_id) AS dateType'),
-        parameterSourceDb.raw('TYPE_NAME(c.system_type_id) AS timeType'),
-      );
+  async homeHourlyTableFormat(tableName: string): Promise<HomeHourlyTableFormat | null> {
+    const row = await homeHourlyTableTypesQuery()
+      .where('t.name', tableName)
+      .first<HomeHourlyTableTypeRow>(...homeHourlyTypeColumns());
+    return row ? homeHourlyTableFormat(row) : null;
+  },
 
-    if (!table) return null;
-    return table.dateType === 'date' && table.timeType === 'time' ? 'native' : 'legacy';
+  async homeHourlyTableFormats(tableNames: string[]): Promise<Map<string, HomeHourlyTableFormat>> {
+    const groups = await Promise.all(
+      distinctBatches(tableNames, HOME_LOOKUP_BATCH_SIZE).map(async (batch) => {
+        const requested = batch.map((_, ordinal) => `(${ordinal}, ?)`).join(', ');
+        // Resolve each object by its qualified name before reading its two column types.
+        const rows = await parameterSourceDb.raw<RequestedHomeHourlyTableTypeRow[]>(
+          `SELECT requested.ordinal,
+                  TYPE_NAME(MAX(CASE WHEN c.name = 'cdate' THEN c.system_type_id END)) AS dateType,
+                  TYPE_NAME(MAX(CASE WHEN c.name = 'ctime' THEN c.system_type_id END)) AS timeType
+           FROM (VALUES ${requested}) AS requested(ordinal, tableName)
+           CROSS APPLY (
+             VALUES (OBJECT_ID(QUOTENAME(?) + '.' + QUOTENAME(requested.tableName), 'U'))
+           ) AS sourceTable(objectId)
+           LEFT JOIN sys.columns AS c
+             ON c.object_id = sourceTable.objectId AND c.name IN ('cdate', 'ctime')
+           WHERE sourceTable.objectId IS NOT NULL
+           GROUP BY requested.ordinal`,
+          [...batch, env.PARAMETER_DB_SCHEMA],
+        );
+        return rows.map((row) => [batch[row.ordinal], homeHourlyTableFormat(row)] as const);
+      }),
+    );
+    return new Map(groups.flat());
   },
 
   async listTables(): Promise<ParameterValuesTableDTO[]> {
@@ -257,6 +291,41 @@ export const parameterValuesRepository = {
       : uniqueRegisteredParameters(rows.flatMap(parseRegisteredParametersFromRow));
   },
 
+  async listAccessibleStationParametersForHome(
+    stationIds: string[],
+    access: ParameterValueAccessContext,
+  ): Promise<Map<string, string[]>> {
+    const groups = await Promise.all(
+      distinctBatches(stationIds, HOME_LOOKUP_BATCH_SIZE).map((batch) =>
+        stationParametersByRequestedId(access, 'p.point_code')
+          .with(
+            'requested',
+            db.raw(
+              `SELECT stationId FROM (VALUES ${batch.map(() => '(?)').join(', ')}) AS ids(stationId)`,
+              batch,
+            ),
+          )
+          .unionAll([
+            stationParametersByRequestedId(access, 'p.point_name').where((builder) => {
+              builder
+                .whereNull('p.point_code')
+                .orWhere('p.point_code', '<>', db.ref('requested.stationId'));
+            }),
+          ]),
+      ),
+    );
+    const byStation = new Map<string, string[]>();
+    for (const { stationId, ...row } of groups.flat()) {
+      const parameters = byStation.get(stationId) ?? [];
+      parameters.push(...parseRegisteredParametersFromRow(row));
+      byStation.set(stationId, parameters);
+    }
+    for (const [stationId, parameters] of byStation) {
+      byStation.set(stationId, uniqueRegisteredParameters(parameters));
+    }
+    return byStation;
+  },
+
   async listRegisteredParametersForConnectionTest(
     stationId: string,
     access: ParameterValueAccessContext,
@@ -354,27 +423,46 @@ export const parameterValuesRepository = {
   async latestRowsForNativeHomeHour(
     query: LatestParameterValueQuery,
     cutoff: HourlyMeasurementCutoff,
-  ): Promise<{ rows: Record<string, unknown>[]; tableName: string }> {
+  ): Promise<HomeHourlyRows> {
     const tableName = this.tableName(query.stationId, query.interval);
-    const bindings = [env.PARAMETER_DB_SCHEMA, tableName, cutoff.date];
-    const hasNextHour = cutoff.hour < 23;
-    if (hasNextHour) bindings.push(`${String(cutoff.hour + 1).padStart(2, '0')}:00:00`);
-
-    // WITH TIES retains all parameter rows in the selected hour. The outer sort
-    // preserves the original time ordering even when serialization truncates fractions.
-    const rows = await parameterSourceDb.raw<Record<string, unknown>[]>(
-      `SELECT latest.*
-       FROM (
-         SELECT TOP (1) WITH TIES *
-         FROM ??.??
-         WHERE cdate = ? AND ctime IS NOT NULL ${hasNextHour ? 'AND ctime < ?' : ''}
-         ORDER BY DATEPART(hour, ctime) DESC
-       ) AS latest
-       ORDER BY latest.ctime DESC`,
-      bindings,
-    );
+    const { sql, bindings } = nativeHomeHourStatement(tableName, cutoff);
+    const rows = await parameterSourceDb.raw<Record<string, unknown>[]>(sql, bindings);
 
     return { tableName, rows: rows.map(serializeRow) };
+  },
+
+  async latestRowsForNativeHomeHours(
+    stationIds: string[],
+    cutoff: HourlyMeasurementCutoff,
+  ): Promise<Map<string, HomeHourlyRows>> {
+    const groups = await Promise.all(
+      distinctBatches(stationIds, HOME_NATIVE_BATCH_SIZE).map(async (batch) => {
+        const results: [string, HomeHourlyRows][] = batch.map((stationId) => [
+          stationId,
+          { rows: [], tableName: this.tableName(stationId, '60m') },
+        ]);
+        const statements = results.map(([, result], ordinal) =>
+          nativeHomeHourStatement(result.tableName, cutoff, ordinal),
+        );
+        try {
+          // Independent SELECTs preserve heterogeneous station columns and their SQL types.
+          const rows = await parameterSourceDb.raw<Record<string, unknown>[]>(
+            statements.map(({ sql }) => sql).join(';\n'),
+            statements.flatMap(({ bindings }) => bindings),
+          );
+          for (const { [HOME_STATION_ORDINAL]: ordinal, ...row } of rows) {
+            const entry = typeof ordinal === 'number' ? results[ordinal] : undefined;
+            if (!entry) throw new Error('Missing station ordinal in hourly batch result');
+            entry[1].rows.push(serializeRow(row));
+          }
+          return results;
+        } catch {
+          // An absent entry tells the service to retry only this batch's stations individually.
+          return [];
+        }
+      }),
+    );
+    return new Map(groups.flat());
   },
 
   async latestRow(
@@ -480,11 +568,76 @@ export const parameterValuesRepository = {
   },
 };
 
-function parameterTableQuery(tableName: string) {
+function distinctBatches(values: string[], size: number): string[][] {
+  const batchValues = [...new Set(values)];
+  const batches: string[][] = [];
+  for (let offset = 0; offset < batchValues.length; offset += size) {
+    batches.push(batchValues.slice(offset, offset + size));
+  }
+  return batches;
+}
+
+function parameterTablesQuery() {
   return parameterSourceDb('sys.tables as t')
     .join('sys.schemas as s', 't.schema_id', 's.schema_id')
-    .where('s.name', env.PARAMETER_DB_SCHEMA)
-    .where('t.name', tableName);
+    .where('s.name', env.PARAMETER_DB_SCHEMA);
+}
+
+function homeHourlyTableTypesQuery() {
+  return parameterTablesQuery()
+    .leftJoin('sys.columns as d', function joinDateColumn() {
+      this.on('d.object_id', 't.object_id').andOnVal('d.name', 'cdate');
+    })
+    .leftJoin('sys.columns as c', function joinTimeColumn() {
+      this.on('c.object_id', 't.object_id').andOnVal('c.name', 'ctime');
+    });
+}
+
+function homeHourlyTypeColumns() {
+  return [
+    parameterSourceDb.raw('TYPE_NAME(d.system_type_id) AS dateType'),
+    parameterSourceDb.raw('TYPE_NAME(c.system_type_id) AS timeType'),
+  ];
+}
+
+function homeHourlyTableFormat(row: HomeHourlyTableTypeRow): HomeHourlyTableFormat {
+  return row.dateType === 'date' && row.timeType === 'time' ? 'native' : 'legacy';
+}
+
+function stationParametersByRequestedId(
+  access: ParameterValueAccessContext,
+  pointColumn: 'p.point_code' | 'p.point_name',
+) {
+  return buildStationAccessQuery(access)
+    .join('requested', pointColumn, 'requested.stationId')
+    .select<
+      StationParametersRow[]
+    >('requested.stationId', 'p.parameters_json', 'p.instruments_json');
+}
+
+function nativeHomeHourStatement(
+  tableName: string,
+  cutoff: HourlyMeasurementCutoff,
+  ordinal?: number,
+) {
+  const bindings: (string | number)[] = [env.PARAMETER_DB_SCHEMA, tableName, cutoff.date];
+  const hasNextHour = cutoff.hour < 23;
+  if (hasNextHour) bindings.push(`${String(cutoff.hour + 1).padStart(2, '0')}:00:00`);
+  if (ordinal !== undefined) bindings.unshift(ordinal);
+
+  // WITH TIES retains all parameter rows in the selected hour. The outer sort
+  // preserves the original time ordering even when serialization truncates fractions.
+  return {
+    sql: `SELECT ${ordinal === undefined ? '' : `CAST(? AS int) AS [${HOME_STATION_ORDINAL}], `}latest.*
+          FROM (
+            SELECT TOP (1) WITH TIES *
+            FROM ??.??
+            WHERE cdate = ? AND ctime IS NOT NULL ${hasNextHour ? 'AND ctime < ?' : ''}
+            ORDER BY DATEPART(hour, ctime) DESC
+          ) AS latest
+          ORDER BY latest.ctime DESC`,
+    bindings,
+  };
 }
 
 function parseRegisteredParametersFromRow(row: RegisteredParameterRow): string[] {

@@ -70,16 +70,10 @@ function point(overrides: Record<string, unknown> = {}) {
   };
 }
 
-beforeEach(() => {
-  pointRows = [point()];
-  connectionRequestsService.setClockForTests(() => new Date('2026-09-23T03:30:00Z'));
-  jest.spyOn(connectionRequestsRepository, 'listFactoriesForAccess').mockResolvedValue([factory]);
-  jest
-    .spyOn(connectionRequestsRepository, 'listFactoryMainTypeLabels')
-    .mockResolvedValue(new Map());
-  jest.spyOn(connectionRequestsRepository, 'listFavoriteFactoryIds').mockResolvedValue([]);
-  jest.spyOn(connectionRequestsRepository, 'listRequestsForFactories').mockResolvedValue([]);
-  jest.spyOn(parameterValuesService, 'latestHourly').mockImplementation(async (stationId) => ({
+function latestHourlyFixture(
+  stationId: string,
+): Awaited<ReturnType<typeof parameterValuesService.latestHourly>> {
+  return {
     data: [
       {
         station_id: stationId,
@@ -102,7 +96,27 @@ beforeEach(() => {
       registeredParameters: ['CO (ppm)', 'NOx (ppm)'],
       returnedColumns: [],
     },
-  }));
+  };
+}
+
+beforeEach(() => {
+  pointRows = [point()];
+  connectionRequestsService.setClockForTests(() => new Date('2026-09-23T03:30:00Z'));
+  jest.spyOn(connectionRequestsRepository, 'listFactoriesForAccess').mockResolvedValue([factory]);
+  jest
+    .spyOn(connectionRequestsRepository, 'listFactoryMainTypeLabels')
+    .mockResolvedValue(new Map());
+  jest.spyOn(connectionRequestsRepository, 'listFavoriteFactoryIds').mockResolvedValue([]);
+  jest.spyOn(connectionRequestsRepository, 'listRequestsForFactories').mockResolvedValue([]);
+  jest
+    .spyOn(parameterValuesService, 'latestHourly')
+    .mockImplementation(async (stationId) => latestHourlyFixture(stationId));
+  jest
+    .spyOn(parameterValuesService, 'prepareHomeHourlyReader')
+    .mockImplementation(
+      async (_stationIds, access, cutoff) => (stationId) =>
+        parameterValuesService.latestHourly(stationId, access, cutoff, { homeHour: true }),
+    );
   jest.spyOn(db.client, 'runner').mockImplementation((value: unknown) => ({
     run: async () => {
       const query = (value as Knex.QueryBuilder).toSQL();
@@ -119,6 +133,47 @@ afterEach(() => {
 });
 
 describe('home dashboard visibility projection', () => {
+  it('prepares one batch for the visible valid stations on the public map', async () => {
+    pointRows = [
+      point(),
+      point({ id: 12 }),
+      point({ id: 13, point_code: 'P0002', system_type: 'WPMS' }),
+      point({ id: 14, point_code: 'invalid station' }),
+      point({ id: 15, point_code: 'S0003', monitoring_point_status: 'ได้รับการยกเว้นทั้งหมด' }),
+    ];
+    const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+    const readStation = jest.fn(async (stationId: string) => latestHourlyFixture(stationId));
+    prepare.mockResolvedValueOnce(readStation);
+
+    const result = await connectionRequestsService.listPublicFactoryMapPoints();
+
+    expect(prepare.mock.calls).toEqual([
+      [['S0001', 'P0002'], { actorUserId: 0, scope: 'ALL' }, { date: '2026-09-23', hour: 9 }],
+    ]);
+    expect(readStation.mock.calls.flat()).toEqual(['S0001', 'S0001', 'P0002']);
+    expect(parameterValuesService.latestHourly).not.toHaveBeenCalled();
+    expect(result.data[0].measurementPoints).toEqual(
+      expect.arrayContaining([expect.objectContaining({ stationId: 'invalid station', data: [] })]),
+    );
+  });
+
+  it('keeps individual reads for the dashboard and for a public map with unavailable preparation', async () => {
+    const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+    await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+    expect(prepare).not.toHaveBeenCalled();
+
+    prepare.mockRejectedValueOnce(new Error('Batch unavailable'));
+    const result = await connectionRequestsService.listPublicFactoryMapPoints();
+
+    expect(parameterValuesService.latestHourly).toHaveBeenLastCalledWith(
+      'S0001',
+      { actorUserId: 0, scope: 'ALL' },
+      { date: '2026-09-23', hour: 9 },
+      { homeHour: true },
+    );
+    expect(result.data[0].measurementPoints[0].latestMeasurement?.freshness).toBe('current');
+  });
+
   it.each(['ได้รับการยกเว้นทั้งหมด', 'อยู่ระหว่างขยายเวลา'])(
     'rejects direct station visibility for excluded status %s',
     async (status) => {

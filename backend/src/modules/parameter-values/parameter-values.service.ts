@@ -173,23 +173,59 @@ export const parameterValuesService = {
       : cutoff
         ? await parameterValuesRepository.latestRowsAtOrBeforeHour(query, cutoff)
         : await parameterValuesRepository.latestRowsAtLatestTimestamp(query);
-    const filtered = filterRowsByRegisteredParameters(
-      result.rows,
-      registeredParameters,
-      options?.homeHour,
-    );
+    return latestHourlyResult(stationId, registeredParameters, result, options?.homeHour);
+  },
 
-    return {
-      data: filtered.rows,
-      meta: {
-        stationId,
-        interval,
-        schemaName: env.PARAMETER_DB_SCHEMA,
-        tableName: result.tableName,
-        count: filtered.rows.length,
-        registeredParameters,
-        returnedColumns: filtered.returnedColumns,
-      },
+  async prepareHomeHourlyReader(
+    stationIds: string[],
+    access: ParameterValueAccessContext,
+    cutoff: HourlyMeasurementCutoff,
+  ): Promise<(stationId: string) => Promise<LatestHourlyParameterValuesResultDTO>> {
+    const parametersByStation =
+      await parameterValuesRepository.listAccessibleStationParametersForHome(stationIds, access);
+    const tableNameFor = (stationId: string) =>
+      parameterValuesRepository.tableName(stationId, '60m');
+    const accessibleIds = [...parametersByStation.keys()];
+    const formats = await parameterValuesRepository.homeHourlyTableFormats(
+      accessibleIds.map(tableNameFor),
+    );
+    const nativeRows = await parameterValuesRepository.latestRowsForNativeHomeHours(
+      accessibleIds.filter((stationId) => formats.get(tableNameFor(stationId)) === 'native'),
+      cutoff,
+    );
+    const reads = new Map<string, Promise<LatestHourlyParameterValuesResultDTO>>();
+
+    async function readStation(stationId: string): Promise<LatestHourlyParameterValuesResultDTO> {
+      const parameters = parametersByStation.get(stationId);
+      if (!parameters) {
+        throw new ForbiddenError(`Station ${stationId} is not available for this user`);
+      }
+
+      const tableName = tableNameFor(stationId);
+      const format = formats.get(tableName);
+      if (!format) {
+        throw new NotFoundError(
+          `Parameter value table ${env.PARAMETER_DB_SCHEMA}.${tableName} not found`,
+        );
+      }
+
+      const query = { stationId, interval: '60m' } as const;
+      const result = await latestAvailableHomeHour(
+        query,
+        cutoff,
+        format === 'native',
+        nativeRows.get(stationId),
+      );
+      return latestHourlyResult(stationId, parameters, result, true);
+    }
+
+    return (stationId) => {
+      const pending = reads.get(stationId);
+      if (pending) return pending;
+
+      const read = readStation(stationId);
+      reads.set(stationId, read);
+      return read;
     };
   },
 
@@ -521,18 +557,47 @@ export const parameterValuesService = {
   },
 };
 
+interface HomeHourlyRows {
+  tableName: string;
+  rows: Record<string, unknown>[];
+}
+
+function latestHourlyResult(
+  stationId: string,
+  registeredParameters: string[],
+  result: HomeHourlyRows,
+  homeHour?: boolean,
+): LatestHourlyParameterValuesResultDTO {
+  const filtered = filterRowsByRegisteredParameters(result.rows, registeredParameters, homeHour);
+  return {
+    data: filtered.rows,
+    meta: {
+      stationId,
+      interval: '60m',
+      schemaName: env.PARAMETER_DB_SCHEMA,
+      tableName: result.tableName,
+      count: filtered.rows.length,
+      registeredParameters,
+      returnedColumns: filtered.returnedColumns,
+    },
+  };
+}
+
 async function latestAvailableHomeHour(
   query: LatestParameterValueQuery,
   cutoff: HourlyMeasurementCutoff,
   nativeDateTime: boolean,
-): Promise<{ tableName: string; rows: Record<string, unknown>[] }> {
-  const currentDay = nativeDateTime
-    ? await parameterValuesRepository.latestRowsForNativeHomeHour(query, cutoff)
-    : await parameterValuesRepository.listRows({
-        ...query,
-        startDate: cutoff.date,
-        endDate: cutoff.date,
-      });
+  nativeBatchResult?: HomeHourlyRows,
+): Promise<HomeHourlyRows> {
+  const currentDay =
+    nativeBatchResult ??
+    (nativeDateTime
+      ? await parameterValuesRepository.latestRowsForNativeHomeHour(query, cutoff)
+      : await parameterValuesRepository.listRows({
+          ...query,
+          startDate: cutoff.date,
+          endDate: cutoff.date,
+        }));
   const completedRows = currentDay.rows
     .filter((row) => {
       const hour = parseHour(row.ctime);
