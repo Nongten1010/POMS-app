@@ -82,9 +82,13 @@ export const parameterValuesRepository = {
     return row ? homeHourlyTableFormat(row) : null;
   },
 
-  async homeHourlyTableFormats(tableNames: string[]): Promise<Map<string, HomeHourlyTableFormat>> {
-    const groups = await Promise.all(
-      distinctBatches(tableNames, HOME_LOOKUP_BATCH_SIZE).map(async (batch) => {
+  async homeHourlyTableFormats(
+    tableNames: string[],
+    maxConcurrency?: number,
+  ): Promise<Map<string, HomeHourlyTableFormat>> {
+    const groups = await readHomeBatches(
+      distinctBatches(tableNames, HOME_LOOKUP_BATCH_SIZE),
+      async (batch) => {
         const requested = batch.map((_, ordinal) => `(${ordinal}, ?)`).join(', ');
         // Resolve each object by its qualified name before reading its two column types.
         const rows = await parameterSourceDb.raw<RequestedHomeHourlyTableTypeRow[]>(
@@ -102,7 +106,8 @@ export const parameterValuesRepository = {
           [...batch, env.PARAMETER_DB_SCHEMA],
         );
         return rows.map((row) => [batch[row.ordinal], homeHourlyTableFormat(row)] as const);
-      }),
+      },
+      maxConcurrency,
     );
     return new Map(groups.flat());
   },
@@ -294,9 +299,11 @@ export const parameterValuesRepository = {
   async listAccessibleStationParametersForHome(
     stationIds: string[],
     access: ParameterValueAccessContext,
+    maxConcurrency?: number,
   ): Promise<Map<string, string[]>> {
-    const groups = await Promise.all(
-      distinctBatches(stationIds, HOME_LOOKUP_BATCH_SIZE).map((batch) =>
+    const groups = await readHomeBatches(
+      distinctBatches(stationIds, HOME_LOOKUP_BATCH_SIZE),
+      (batch) =>
         stationParametersByRequestedId(access, 'p.point_code')
           .with(
             'requested',
@@ -312,7 +319,7 @@ export const parameterValuesRepository = {
                 .orWhere('p.point_code', '<>', db.ref('requested.stationId'));
             }),
           ]),
-      ),
+      maxConcurrency,
     );
     const byStation = new Map<string, string[]>();
     for (const { stationId, ...row } of groups.flat()) {
@@ -434,9 +441,11 @@ export const parameterValuesRepository = {
   async latestRowsForNativeHomeHours(
     stationIds: string[],
     cutoff: HourlyMeasurementCutoff,
+    maxConcurrency?: number,
   ): Promise<Map<string, HomeHourlyRows>> {
-    const groups = await Promise.all(
-      distinctBatches(stationIds, HOME_NATIVE_BATCH_SIZE).map(async (batch) => {
+    const groups = await readHomeBatches(
+      distinctBatches(stationIds, HOME_NATIVE_BATCH_SIZE),
+      async (batch) => {
         const results: [string, HomeHourlyRows][] = batch.map((stationId) => [
           stationId,
           { rows: [], tableName: this.tableName(stationId, '60m') },
@@ -460,7 +469,8 @@ export const parameterValuesRepository = {
           // An absent entry tells the service to retry only this batch's stations individually.
           return [];
         }
-      }),
+      },
+      maxConcurrency,
     );
     return new Map(groups.flat());
   },
@@ -575,6 +585,30 @@ function distinctBatches(values: string[], size: number): string[][] {
     batches.push(batchValues.slice(offset, offset + size));
   }
   return batches;
+}
+
+async function readHomeBatches<T>(
+  batches: string[][],
+  readBatch: (batch: string[]) => PromiseLike<T>,
+  maxConcurrency?: number,
+): Promise<T[]> {
+  if (maxConcurrency === undefined) return Promise.all(batches.map(readBatch));
+  if (!Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1) {
+    throw new RangeError('Hourly batch concurrency must be a positive integer');
+  }
+
+  const results: T[] = [];
+  for (let offset = 0; offset < batches.length; offset += maxConcurrency) {
+    // Wait for every active query before reporting a failure to the refresh worker.
+    const settled = await Promise.allSettled(
+      batches.slice(offset, offset + maxConcurrency).map(async (batch) => readBatch(batch)),
+    );
+    for (const result of settled) {
+      if (result.status === 'rejected') throw result.reason;
+      results.push(result.value);
+    }
+  }
+  return results;
 }
 
 function parameterTablesQuery() {

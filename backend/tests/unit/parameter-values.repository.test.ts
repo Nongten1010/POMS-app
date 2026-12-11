@@ -156,6 +156,36 @@ describe('parameterValuesRepository', () => {
     expect(result.rows[0]).toMatchObject({ cdate: '2026-08-08', ctime: '20:00:00' });
   });
 
+  it('caps background native queries and preserves successful empty station entries', async () => {
+    const stationIds = Array.from({ length: 17 }, (_, index) => `S${index + 1}`);
+    const completeQueries: (() => void)[] = [];
+    const delayQuery = () =>
+      new Promise<Record<string, unknown>[]>((resolve) => {
+        completeQueries.push(() => resolve([]));
+      });
+    mockParameterSourceDb.raw
+      .mockImplementationOnce(delayQuery)
+      .mockImplementationOnce(delayQuery)
+      .mockImplementationOnce(delayQuery);
+
+    const pending = parameterValuesRepository.latestRowsForNativeHomeHours(
+      stationIds,
+      { date: '2026-08-08', hour: 20 },
+      2,
+    );
+    expect(mockParameterSourceDb.raw).toHaveBeenCalledTimes(2);
+
+    completeQueries[0]();
+    completeQueries[1]();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mockParameterSourceDb.raw).toHaveBeenCalledTimes(3);
+
+    completeQueries[2]();
+    const rows = await pending;
+    expect([...rows.keys()]).toEqual(stationIds);
+    expect(rows.get(stationIds[0])).toEqual({ tableName: 'S1_data_60m', rows: [] });
+  });
+
   it.each([
     { hour: 0, upperBound: ['01:00:00'] },
     { hour: 23, upperBound: [] },

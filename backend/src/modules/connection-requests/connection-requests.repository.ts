@@ -1088,6 +1088,7 @@ export const connectionRequestsRepository = {
       ...statuses.get(row)?.point,
       factoryStatus: statuses.get(row)?.factory.status,
       homeVisibility: homeMeasurementPointVisibility(row),
+      connectedPointId: Number(row.id),
       factoryId: row.factory_id,
       eligibleFactoryId: toNullableNumber(row.eligible_factory_id),
       stationId: row.point_code ?? row.point_name,

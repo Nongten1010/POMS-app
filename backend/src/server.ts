@@ -7,6 +7,7 @@ import { closeFactorySourceDatabase } from './config/factory-source-database';
 import { closeParameterSourceDatabase } from './config/parameter-source-database';
 import { closeBoilerSourceDatabase } from './config/boiler-source-database';
 import { startConnectionRequestAutoCancelWorker } from './modules/connection-requests/connection-request-auto-cancel.worker';
+import { startPublicMapHourlyCache } from './modules/connection-requests/connection-requests.service';
 import { startMonitoringPointAttachmentCleanupWorker } from './modules/monitoring-point-forms/monitoring-point-attachment-cleanup.worker';
 import { startAlertEmailWorker } from './modules/alert-emails/alert-email-runtime';
 import { startExceedanceSupervisor } from './modules/alert-exceedances/exceedance-supervisor';
@@ -33,12 +34,14 @@ async function bootstrap(): Promise<void> {
   const factoryStatusWorker = startFactoryStatusSyncWorker();
   const autoCancelWorker = startConnectionRequestAutoCancelWorker();
   const attachmentCleanupWorker = startMonitoringPointAttachmentCleanupWorker();
+  const stopPublicMapHourlyCache = startPublicMapHourlyCache();
 
   const shutdown = async (signal: string): Promise<void> => {
     logger.info(`[boot] ${signal} received — shutting down gracefully`);
     clearInterval(factoryStatusWorker);
     clearInterval(autoCancelWorker);
     clearInterval(attachmentCleanupWorker);
+    stopPublicMapHourlyCache();
     server.close(async () => {
       await exceedanceSupervisor.stop();
       await alertEmailWorker.stop();

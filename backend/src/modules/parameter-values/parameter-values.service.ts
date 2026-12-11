@@ -180,18 +180,26 @@ export const parameterValuesService = {
     stationIds: string[],
     access: ParameterValueAccessContext,
     cutoff: HourlyMeasurementCutoff,
+    options?: { maxConcurrency: number },
   ): Promise<(stationId: string) => Promise<LatestHourlyParameterValuesResultDTO>> {
+    const concurrency: [number?] = options ? [options.maxConcurrency] : [];
     const parametersByStation =
-      await parameterValuesRepository.listAccessibleStationParametersForHome(stationIds, access);
+      await parameterValuesRepository.listAccessibleStationParametersForHome(
+        stationIds,
+        access,
+        ...concurrency,
+      );
     const tableNameFor = (stationId: string) =>
       parameterValuesRepository.tableName(stationId, '60m');
     const accessibleIds = [...parametersByStation.keys()];
     const formats = await parameterValuesRepository.homeHourlyTableFormats(
       accessibleIds.map(tableNameFor),
+      ...concurrency,
     );
     const nativeRows = await parameterValuesRepository.latestRowsForNativeHomeHours(
       accessibleIds.filter((stationId) => formats.get(tableNameFor(stationId)) === 'native'),
       cutoff,
+      ...concurrency,
     );
     const reads = new Map<string, Promise<LatestHourlyParameterValuesResultDTO>>();
 

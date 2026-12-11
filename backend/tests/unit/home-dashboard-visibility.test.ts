@@ -7,7 +7,11 @@ import {
   buildFactoriesForAccessQueryForTests,
 } from '../../src/modules/connection-requests/connection-requests.repository';
 import { env } from '../../src/config/env';
-import { connectionRequestsService } from '../../src/modules/connection-requests/connection-requests.service';
+import {
+  connectionRequestsService,
+  startPublicMapHourlyCache,
+  waitForPublicMapHourlyCache,
+} from '../../src/modules/connection-requests/connection-requests.service';
 import type { FactorySummaryDTO } from '../../src/modules/connection-requests/connection-requests.types';
 import { parameterValuesService } from '../../src/modules/parameter-values/parameter-values.service';
 
@@ -133,6 +137,136 @@ afterEach(() => {
 });
 
 describe('home dashboard visibility projection', () => {
+  it('serves four warm public map calls with the same results as the live reader', async () => {
+    pointRows = [point(), point({ id: 12, point_code: 'P0002', system_type: 'WPMS' })];
+    const queries = [{}, { systemType: 'CEMS' }, { systemType: 'WPMS' }, {}] as const;
+    const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+    const read = jest.mocked(parameterValuesService.latestHourly);
+    read.mockImplementation(async (stationId) => {
+      const result = latestHourlyFixture(stationId);
+      return stationId === 'P0002' ? { data: [], meta: { ...result.meta, count: 0 } } : result;
+    });
+    const live = await Promise.all(
+      queries.map((query) => connectionRequestsService.listPublicFactoryMapPoints(query)),
+    );
+    expect(
+      live[0].data[0].measurementPoints.map((item) => item.latestMeasurement?.freshness),
+    ).toEqual(['current', 'noData']);
+
+    prepare.mockClear();
+    read.mockClear();
+    const stop = startPublicMapHourlyCache();
+    try {
+      expect(await waitForPublicMapHourlyCache()).toBe(true);
+      const warm = await Promise.all(
+        queries.map((query) => connectionRequestsService.listPublicFactoryMapPoints(query)),
+      );
+
+      expect(warm).toEqual(live);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(prepare).toHaveBeenCalledWith(
+        ['S0001', 'P0002'],
+        { actorUserId: 0, scope: 'ALL' },
+        { date: '2026-09-23', hour: 9 },
+        { maxConcurrency: expect.any(Number) },
+      );
+      expect(read.mock.calls.map(([stationId]) => stationId)).toEqual(['S0001', 'P0002']);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each([
+    { id: 12 },
+    {
+      management_state_json: JSON.stringify({
+        factory: { visibility: 'VISIBLE', connectionStatus: 'CONNECTED' },
+        measurementPoints: { '11': { parameters: { 'NOx (ppm)': 'HIDDEN' } } },
+      }),
+    },
+  ])(
+    'reads the current point when its identity or visible parameter list changes',
+    async (change) => {
+      const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+      const read = jest.mocked(parameterValuesService.latestHourly);
+      const stop = startPublicMapHourlyCache();
+      try {
+        expect(await waitForPublicMapHourlyCache()).toBe(true);
+        prepare.mockClear();
+        read.mockClear();
+        pointRows = [point(change)];
+        const fresh = latestHourlyFixture('S0001');
+        read.mockResolvedValue({
+          ...fresh,
+          data: fresh.data.map((row) => ({ ...row, co_value: 50 })),
+        });
+
+        const result = await connectionRequestsService.listPublicFactoryMapPoints();
+        const measurement = result.data[0].measurementPoints[0];
+        expect(measurement.latestMeasurement?.values['CO (ppm)']).toMatchObject({ value: 50 });
+        if (change.management_state_json) {
+          expect(measurement.latestMeasurement?.values).not.toHaveProperty('NOx (ppm)');
+        }
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(read).toHaveBeenCalledTimes(1);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it('applies factory visibility changes before serving prepared measurements', async () => {
+    const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+    const read = jest.mocked(parameterValuesService.latestHourly);
+    const stop = startPublicMapHourlyCache();
+    try {
+      expect(await waitForPublicMapHourlyCache()).toBe(true);
+      prepare.mockClear();
+      read.mockClear();
+      pointRows = [
+        point({
+          management_state_json: JSON.stringify({
+            factory: { visibility: 'HIDDEN', connectionStatus: 'CONNECTED' },
+          }),
+        }),
+      ];
+
+      await expect(connectionRequestsService.listPublicFactoryMapPoints()).resolves.toEqual({
+        data: [],
+        meta: { total: 0 },
+      });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it('derives freshness from the measurement timestamp after the Bangkok hour changes', async () => {
+    let now = new Date('2026-09-23T03:59:20Z');
+    connectionRequestsService.setClockForTests(() => now);
+    const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+    const stop = startPublicMapHourlyCache();
+    try {
+      expect(await waitForPublicMapHourlyCache()).toBe(true);
+      const before = await connectionRequestsService.listPublicFactoryMapPoints();
+      expect(before.data[0].hasLatestHourlyMeasurement).toBe(true);
+
+      now = new Date('2026-09-23T04:00:00Z');
+      const after = await connectionRequestsService.listPublicFactoryMapPoints();
+      expect(after.data[0].hasLatestHourlyMeasurement).toBe(false);
+      expect(after.data[0].measurementPoints[0].latestMeasurement).toMatchObject({
+        date: '2026-09-23',
+        time: '09:00:00',
+        freshness: 'stale',
+        values: before.data[0].measurementPoints[0].latestMeasurement?.values,
+      });
+      expect(prepare).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
+
   it('prepares one batch for the visible valid stations on the public map', async () => {
     pointRows = [
       point(),
