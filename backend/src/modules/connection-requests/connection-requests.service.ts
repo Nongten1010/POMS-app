@@ -50,6 +50,11 @@ import type {
 import type { ParameterEvaluationOptions } from '../parameter-values/parameter-values.types';
 import { connectionRequestsRepository } from './connection-requests.repository';
 import {
+  createPublicMapHourlyCache,
+  type PublicMapHourlyRows,
+  type PublicMapHourlySnapshot,
+} from './public-map-hourly-cache';
+import {
   CANCELLABLE_CONNECTION_REQUEST_STATUSES,
   CONNECTION_REQUEST_DOCUMENT_TITLE,
   PREVIOUS_REQUEST_GENERAL_FIELDS,
@@ -169,6 +174,23 @@ const DESIGN_REVIEW_STATUSES: ConnectionRequestStatus[] = [
 ];
 
 let nowProvider = () => new Date();
+
+const publicMapHourlyCache = createPublicMapHourlyCache({ now: () => nowProvider() });
+const publicMapHourlyAccess = { actorUserId: 0, scope: 'ALL' } as const;
+const PUBLIC_MAP_HOURLY_CONCURRENCY = 2;
+const PUBLIC_MAP_HOURLY_REQUEST_WAIT_MS = 15_000;
+
+export function startPublicMapHourlyCache(): () => void {
+  return publicMapHourlyCache.start(buildPublicMapHourlySnapshot, (error) => {
+    logger.warn('[public-map] Failed to refresh hourly measurements', {
+      errorType: error instanceof Error ? error.constructor.name : 'UnknownError',
+    });
+  });
+}
+
+export async function waitForPublicMapHourlyCache(): Promise<boolean> {
+  return Boolean(publicMapHourlyCache.get() ?? (await publicMapHourlyCache.waitForRefresh()));
+}
 
 const CONNECTION_TIMEOUT_AUTO_CANCEL_NOTE =
   'ระบบยกเลิกคำขออัตโนมัติเนื่องจากครบกำหนดเชื่อมต่อ 30 วัน';
@@ -595,60 +617,43 @@ export const connectionRequestsService = {
   async listPublicFactoryMapPoints(
     query: ListPublicFactoryMapPointsQuery = {},
   ): Promise<PaginatedTableRowsDTO<PublicFactoryMapPointDTO>> {
-    const factories = await normalizeReadFactoryAreas(
-      await connectionRequestsRepository.listFactoriesForAccess({
-        actorUserId: 0,
-        scope: 'ALL',
-        regionalAccess: undefined,
-        connectedPomsOnly: true,
-        homeDashboard: true,
-      }),
-    );
-    const eligibleFactories = factories.filter(
-      (factory) =>
-        factory.isEligible !== false &&
-        factory.isActive !== false &&
-        (!query.registrationNo || factory.newRegistrationNo === query.registrationNo),
-    );
-    const factoryIdByLookupKey = buildFactoryLookupKeyMap(eligibleFactories);
-    const factoryIdByEligibleFactoryId = buildEligibleFactoryIdMap(eligibleFactories);
-    const eligibleFactoryIds = [...factoryIdByEligibleFactoryId.keys()];
-    const [connectedPoints, factoryMainTypeLabels] = await Promise.all([
-      eligibleFactoryIds.length > 0
-        ? connectionRequestsRepository.listPublicConnectedMeasurementPointsForFactories(
-            [...factoryIdByLookupKey.keys()],
-            eligibleFactoryIds,
-          )
-        : connectionRequestsRepository.listPublicConnectedMeasurementPointsForFactories([
-            ...factoryIdByLookupKey.keys(),
-          ]),
+    const eligibleFactories = await listPublicMapFactories(query.registrationNo);
+    const [factories, factoryMainTypeLabels, pointsByFactory] = await Promise.all([
+      normalizeReadFactoryAreas(eligibleFactories),
       listFactoryMainTypeLabelsForDashboard(eligibleFactories),
+      listPublicMapPointGroups(eligibleFactories),
     ]);
-    const measurementPointsByFactory = mapConnectedMeasurementPointsToDashboardFactories(
-      connectedPoints,
-      factoryIdByLookupKey,
-      factoryIdByEligibleFactoryId,
-    );
-
-    const data = eligibleFactories
-      .filter((factory) =>
-        isHomeFactoryVisible(measurementPointsByFactory.get(factory.factoryId) ?? []),
-      )
-      .map<PublicFactoryMapPointDTO>((factory) => ({
-        ...toFactoryDashboardBaseRow(
-          factory,
-          homeMeasurementPoints(measurementPointsByFactory.get(factory.factoryId) ?? []),
-          factoryMainTypeLabels,
-        ),
-        hasLatestHourlyMeasurement: false,
-      }))
+    const snapshot =
+      !query.registrationNo && publicMapHourlyCache.isStarted()
+        ? (publicMapHourlyCache.get() ??
+          (await publicMapHourlyCache.waitForRefresh(PUBLIC_MAP_HOURLY_REQUEST_WAIT_MS)))
+        : undefined;
+    const cachedRows = new Map<OperatorFactoryMeasurementPointDTO, PublicMapHourlyRows>();
+    const data = factories
+      .filter((factory) => isHomeFactoryVisible(pointsByFactory.get(factory.factoryId) ?? []))
+      .map((factory) => {
+        const points = homeMeasurementPoints(pointsByFactory.get(factory.factoryId) ?? []);
+        const row: PublicFactoryMapPointDTO = {
+          ...toFactoryDashboardBaseRow(factory, points, factoryMainTypeLabels),
+          hasLatestHourlyMeasurement: false,
+        };
+        if (snapshot) {
+          row.measurementPoints.forEach((point, index) => {
+            const key = publicMapHourlyPointKey(points[index]);
+            const rows = key === undefined ? undefined : snapshot.get(key);
+            if (rows !== undefined) cachedRows.set(point, rows);
+          });
+        }
+        return row;
+      })
       .filter((factory) => matchesPublicFactoryMapPointsQuery(factory, query));
 
     const dataWithLatestHourlyMeasurements = await populateLatestHourlyMeasurements(
       data,
-      0,
-      'ALL',
+      publicMapHourlyAccess.actorUserId,
+      publicMapHourlyAccess.scope,
       'public-map',
+      cachedRows,
     );
 
     return { data: dataWithLatestHourlyMeasurements, meta: { total: data.length } };
@@ -3264,6 +3269,104 @@ function toOperatorFactoryOverviewBaseRow(
   };
 }
 
+async function listPublicMapFactories(registrationNo?: string) {
+  const factories = await connectionRequestsRepository.listFactoriesForAccess({
+    ...publicMapHourlyAccess,
+    regionalAccess: undefined,
+    connectedPomsOnly: true,
+    homeDashboard: true,
+  });
+  return factories.filter(
+    (factory) =>
+      factory.isEligible !== false &&
+      factory.isActive !== false &&
+      (!registrationNo || factory.newRegistrationNo === registrationNo),
+  );
+}
+
+async function listPublicMapPointGroups(eligibleFactories: FactorySummaryDTO[]) {
+  const factoryIdByLookupKey = buildFactoryLookupKeyMap(eligibleFactories);
+  const factoryIdByEligibleFactoryId = buildEligibleFactoryIdMap(eligibleFactories);
+  const lookupKeys = [...factoryIdByLookupKey.keys()];
+  const eligibleFactoryIds = [...factoryIdByEligibleFactoryId.keys()];
+  const connectedPoints =
+    eligibleFactoryIds.length > 0
+      ? await connectionRequestsRepository.listPublicConnectedMeasurementPointsForFactories(
+          lookupKeys,
+          eligibleFactoryIds,
+        )
+      : await connectionRequestsRepository.listPublicConnectedMeasurementPointsForFactories(
+          lookupKeys,
+        );
+  return mapConnectedMeasurementPointsToDashboardFactories(
+    connectedPoints,
+    factoryIdByLookupKey,
+    factoryIdByEligibleFactoryId,
+  );
+}
+
+function publicMapHourlyPointKey(point: CurrentFactoryMeasurementPointDTO): string | undefined {
+  const { connectedPointId, stationId } = point;
+  if (
+    connectedPointId === undefined ||
+    !Number.isSafeInteger(connectedPointId) ||
+    connectedPointId < 1
+  ) {
+    return undefined;
+  }
+  if (!stationId || !isSafeStationId(stationId)) return undefined;
+  return JSON.stringify([connectedPointId, stationId, [...point.parameters].sort()]);
+}
+
+async function buildPublicMapHourlySnapshot(startedAt: Date): Promise<PublicMapHourlySnapshot> {
+  const cutoff = latestCompletedBangkokHourAt(startedAt);
+  if (!cutoff) throw new Error('Could not determine latest completed Bangkok hour');
+  const eligibleFactories = await listPublicMapFactories();
+  const pointsByFactory = await listPublicMapPointGroups(eligibleFactories);
+  const keysByStation = new Map<string, string[]>();
+  for (const factory of eligibleFactories) {
+    const points = pointsByFactory.get(factory.factoryId) ?? [];
+    if (factory.isEligible !== true || !isHomeFactoryVisible(points)) continue;
+
+    for (const point of homeMeasurementPoints(points)) {
+      const key = publicMapHourlyPointKey(point);
+      if (!key || !point.stationId) continue;
+      const keys = keysByStation.get(point.stationId) ?? [];
+      keys.push(key);
+      keysByStation.set(point.stationId, keys);
+    }
+  }
+  const snapshot = new Map<string, PublicMapHourlyRows>();
+  if (keysByStation.size === 0) return snapshot;
+
+  const stationIds = [...keysByStation.keys()];
+  const readHourly = await parameterValuesService.prepareHomeHourlyReader(
+    stationIds,
+    publicMapHourlyAccess,
+    cutoff,
+    { maxConcurrency: PUBLIC_MAP_HOURLY_CONCURRENCY },
+  );
+
+  for (let offset = 0; offset < stationIds.length; offset += PUBLIC_MAP_HOURLY_CONCURRENCY) {
+    const batch = stationIds.slice(offset, offset + PUBLIC_MAP_HOURLY_CONCURRENCY);
+    const reads = await Promise.allSettled(
+      batch.map(async (stationId) => {
+        try {
+          return (await readHourly(stationId)).data;
+        } catch (error) {
+          if (error instanceof NotFoundError || error instanceof ForbiddenError) return [];
+          throw error;
+        }
+      }),
+    );
+    for (const [index, result] of reads.entries()) {
+      if (result.status === 'rejected') throw result.reason;
+      for (const key of keysByStation.get(batch[index]) ?? []) snapshot.set(key, result.value);
+    }
+  }
+  return snapshot;
+}
+
 function isHomeFactoryVisible(points: CurrentFactoryMeasurementPointDTO[]): boolean {
   return !points.some(
     (point) =>
@@ -3468,10 +3571,10 @@ async function populateLatestHourlyMeasurements<
   actorUserId: number,
   factoryViewScope: AccessScope,
   mode: 'overview' | 'home' | 'public-map' = 'overview',
+  cachedRows?: ReadonlyMap<OperatorFactoryMeasurementPointDTO, PublicMapHourlyRows>,
 ): Promise<TFactory[]> {
   const homeDashboard = mode !== 'overview';
-  const now = nowProvider();
-  const latestCompletedBangkokHour = toBangkokDateHour(new Date(now.getTime() - 60 * 60 * 1000));
+  const latestCompletedBangkokHour = latestCompletedBangkokHourAt(nowProvider());
   const access = { actorUserId, scope: factoryViewScope };
   let readLatestHourly = (stationId: string) =>
     parameterValuesService.latestHourly(
@@ -3484,8 +3587,10 @@ async function populateLatestHourlyMeasurements<
   if (mode === 'public-map' && latestCompletedBangkokHour) {
     const stationIds = new Set<string>();
     for (const factory of factories) {
-      for (const { stationId } of factory.measurementPoints) {
-        if (stationId && isSafeStationId(stationId)) stationIds.add(stationId);
+      for (const point of factory.measurementPoints) {
+        if (point.stationId && isSafeStationId(point.stationId) && !cachedRows?.has(point)) {
+          stationIds.add(point.stationId);
+        }
       }
     }
 
@@ -3514,6 +3619,7 @@ async function populateLatestHourlyMeasurements<
             latestCompletedBangkokHour,
             homeDashboard,
             point.parameterStandards,
+            cachedRows?.get(point),
           )),
         })),
       );
@@ -3537,6 +3643,10 @@ async function populateLatestHourlyMeasurements<
 interface DateHour {
   date: string;
   hour: number;
+}
+
+function latestCompletedBangkokHourAt(now: Date): DateHour | null {
+  return toBangkokDateHour(new Date(now.getTime() - 60 * 60 * 1000));
 }
 
 function toBangkokDateHour(date: Date): DateHour | null {
@@ -3606,6 +3716,7 @@ async function loadLatestHourlyMeasurementData(
   cutoff: DateHour | null,
   strictParameters = false,
   parameterStandards: OperatorFactoryParameterStandardDTO[] = [],
+  cachedRows?: PublicMapHourlyRows,
 ): Promise<Pick<OperatorFactoryMeasurementPointDTO, 'data' | 'latestMeasurement'>> {
   const project = (
     rows: Record<string, unknown>[],
@@ -3663,6 +3774,7 @@ async function loadLatestHourlyMeasurementData(
     };
   };
   if (!stationId || !isSafeStationId(stationId) || !cutoff) return project([]);
+  if (cachedRows !== undefined) return project(cachedRows);
 
   try {
     const result = await readLatestHourly(stationId);
