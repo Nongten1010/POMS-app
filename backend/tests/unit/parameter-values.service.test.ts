@@ -12,6 +12,7 @@ jest.mock('../../src/modules/parameter-values/parameter-values.repository', () =
     latestRowsAtLatestTimestamp: jest.fn(),
     latestRows: jest.fn(),
     listAccessibleStationIds: jest.fn(),
+    listAccessibleStationParameters: jest.fn(),
     listRegisteredParameters: jest.fn(),
     listRegisteredParametersForConnectionTest: jest.fn(),
     listRegisteredParametersForConnectionReview: jest.fn(),
@@ -37,6 +38,7 @@ describe('parameterValuesService', () => {
     mockedRepository.canAccessStationForConnectionTest.mockResolvedValue(true);
     mockedRepository.connectionTestInterval.mockResolvedValue('1m');
     mockedRepository.listAccessibleStationIds.mockResolvedValue(['S0001']);
+    mockedRepository.listAccessibleStationParameters.mockResolvedValue(['CO2']);
     mockedRepository.listRegisteredParameters.mockResolvedValue(['CO2']);
     mockedRepository.listRegisteredParametersForConnectionTest.mockResolvedValue(['CO2']);
   });
@@ -189,7 +191,7 @@ describe('parameterValuesService', () => {
   });
 
   it('returns the latest hourly rows from the 60m table timestamp group', async () => {
-    mockedRepository.listRegisteredParameters.mockResolvedValue([
+    mockedRepository.listAccessibleStationParameters.mockResolvedValue([
       'CO',
       'NOx',
       'Temp',
@@ -226,6 +228,13 @@ describe('parameterValuesService', () => {
 
     const result = await parameterValuesService.latestHourly('S0001', operatorAccess);
 
+    expect(mockedRepository.listAccessibleStationParameters).toHaveBeenCalledTimes(1);
+    expect(mockedRepository.listAccessibleStationParameters).toHaveBeenCalledWith(
+      'S0001',
+      operatorAccess,
+    );
+    expect(mockedRepository.canAccessStation).not.toHaveBeenCalled();
+    expect(mockedRepository.listRegisteredParameters).not.toHaveBeenCalled();
     expect(mockedRepository.tableExists).toHaveBeenCalledWith('S0001_data_60m');
     expect(mockedRepository.latestRowsAtLatestTimestamp).toHaveBeenCalledWith({
       stationId: 'S0001',
@@ -277,7 +286,7 @@ describe('parameterValuesService', () => {
   });
 
   it('returns the latest hourly rows at or before a completed-hour cutoff', async () => {
-    mockedRepository.listRegisteredParameters.mockResolvedValue(['CO']);
+    mockedRepository.listAccessibleStationParameters.mockResolvedValue(['CO']);
     mockedRepository.tableExists.mockResolvedValue(true);
     mockedRepository.latestRowsAtOrBeforeHour.mockResolvedValue({
       tableName: 'S0001_data_60m',
@@ -293,6 +302,34 @@ describe('parameterValuesService', () => {
     );
     expect(mockedRepository.latestRowsAtLatestTimestamp).not.toHaveBeenCalled();
     expect(result.data[0]).toMatchObject({ cdate: '2026-08-08', ctime: '20:00:00' });
+  });
+
+  it('denies an inaccessible station before checking its hourly measurement table', async () => {
+    mockedRepository.listAccessibleStationParameters.mockResolvedValue(null);
+
+    await expect(
+      parameterValuesService.latestHourly('S0002', operatorAccess),
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+
+    expect(mockedRepository.tableExists).not.toHaveBeenCalled();
+    expect(mockedRepository.latestRowsAtLatestTimestamp).not.toHaveBeenCalled();
+  });
+
+  it('returns only base hourly columns for an accessible station with no registered parameters', async () => {
+    mockedRepository.listAccessibleStationParameters.mockResolvedValue([]);
+    mockedRepository.tableExists.mockResolvedValue(true);
+    const baseRow = { station_id: 'S0001', cdate: '2026-08-08', ctime: '20:00:00' };
+    mockedRepository.latestRowsAtLatestTimestamp.mockResolvedValue({
+      tableName: 'S0001_data_60m',
+      rows: [{ ...baseRow, co_value: 1 }],
+    });
+
+    const result = await parameterValuesService.latestHourly('S0001', operatorAccess);
+
+    expect(result.data).toEqual([baseRow]);
+    expect(result.meta.registeredParameters).toEqual([]);
   });
 
   it('returns measured connection test values from the latest ten one-minute station rows', async () => {
