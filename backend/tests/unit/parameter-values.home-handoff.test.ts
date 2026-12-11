@@ -5,8 +5,11 @@ jest.mock('../../src/modules/parameter-values/parameter-values.repository', () =
     canAccessStation: jest.fn(),
     earliestMeasurementDate: jest.fn(),
     homeHourlyTableFormat: jest.fn(),
+    homeHourlyTableFormats: jest.fn(),
     latestRowsForNativeHomeHour: jest.fn(),
+    latestRowsForNativeHomeHours: jest.fn(),
     listAccessibleStationParameters: jest.fn(),
+    listAccessibleStationParametersForHome: jest.fn(),
     listRegisteredParameters: jest.fn(),
     listRows: jest.fn(),
     latestRowsAtOrBeforeHour: jest.fn(),
@@ -666,6 +669,129 @@ describe('home handoff measurement calculations', () => {
     expect(repository.latestRowsAtOrBeforeHour).not.toHaveBeenCalled();
     expect(repository.tableExists).not.toHaveBeenCalled();
     expect(result.data.map((row) => row.co_value)).toEqual([60, 50, 40]);
+  });
+
+  it('loads native stations together while keeping legacy reads and access checks intact', async () => {
+    const cutoff = { date: '2026-09-23', hour: 9 };
+    const stationIds = ['S1125', 'S1126', 'P0389', 'S0001', 'S2002'];
+    repository.listAccessibleStationParametersForHome.mockResolvedValue(
+      new Map([
+        ['S1125', ['CO (ppm)']],
+        ['S1126', ['CO (ppm)']],
+        ['P0389', []],
+        ['S0001', ['CO (ppm)']],
+      ]),
+    );
+    repository.homeHourlyTableFormats.mockResolvedValue(
+      new Map([
+        ['S1125_data_60m', 'native'],
+        ['S1126_data_60m', 'native'],
+        ['P0389_data_60m', 'legacy'],
+      ]),
+    );
+    repository.latestRowsForNativeHomeHours.mockResolvedValue(
+      new Map([
+        [
+          'S1125',
+          {
+            tableName: 'S1125_data_60m',
+            rows: [
+              { ...hourRow(9, 60), ctime: '09:20:00', utime: '09:50:00' },
+              { ...hourRow(9, 50), ctime: '09:20:00', utime: '09:40:00' },
+              { ...hourRow(9, 40), ctime: '09:05:00' },
+            ],
+          },
+        ],
+        [
+          'S1126',
+          {
+            tableName: 'S1126_data_60m',
+            rows: [{ ...hourRow(9, 70), station_id: 'S1126' }],
+          },
+        ],
+      ]),
+    );
+    repository.listRows.mockResolvedValue({
+      tableName: 'P0389_data_60m',
+      rows: [{ ...hourRow(8), station_id: 'P0389', ctime: '08.20', bod_value: 10 }],
+    });
+
+    const read = await parameterValuesService.prepareHomeHourlyReader(stationIds, access, cutoff);
+    const [first, duplicate, second, legacy] = await Promise.all([
+      read('S1125'),
+      read('S1125'),
+      read('S1126'),
+      read('P0389'),
+    ]);
+
+    expect(first.data.map((row) => row.co_value)).toEqual([60, 50, 40]);
+    expect(duplicate).toEqual(first);
+    expect(second.data).toMatchObject([{ station_id: 'S1126', co_value: 70 }]);
+    expect(legacy.data).toMatchObject([{ station_id: 'P0389', ctime: '08.20' }]);
+    expect(legacy.data[0]).not.toHaveProperty('bod_value');
+    await expect(read('S0001')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(read('S2002')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(repository.listAccessibleStationParametersForHome.mock.calls).toEqual([
+      [stationIds, access],
+    ]);
+    expect(repository.homeHourlyTableFormats.mock.calls).toEqual([
+      [['S1125_data_60m', 'S1126_data_60m', 'P0389_data_60m', 'S0001_data_60m']],
+    ]);
+    expect(repository.latestRowsForNativeHomeHours.mock.calls).toEqual([
+      [['S1125', 'S1126'], cutoff],
+    ]);
+    expect(repository.listRows.mock.calls).toEqual([
+      [{ stationId: 'P0389', interval: '60m', startDate: cutoff.date, endDate: cutoff.date }],
+    ]);
+    expect(repository.latestRowsForNativeHomeHour).not.toHaveBeenCalled();
+    expect(repository.latestRowsAtOrBeforeHour).not.toHaveBeenCalled();
+  });
+
+  it('skips redundant reads after an empty packet and retries each failed station independently', async () => {
+    const cutoff = { date: '2026-09-23', hour: 9 };
+    const stationIds = ['S1125', 'S1126', 'S1127'];
+    repository.listAccessibleStationParametersForHome.mockResolvedValue(
+      new Map(stationIds.map((stationId) => [stationId, ['CO (ppm)']])),
+    );
+    repository.homeHourlyTableFormats.mockResolvedValue(
+      new Map(stationIds.map((stationId) => [`${stationId}_data_60m`, 'native'])),
+    );
+    repository.latestRowsForNativeHomeHours.mockResolvedValue(
+      new Map([['S1125', { tableName: 'S1125_data_60m', rows: [] }]]),
+    );
+    repository.latestRowsForNativeHomeHour.mockImplementation(async ({ stationId }) => {
+      if (stationId === 'S1127') throw new Error('Source table removed');
+      return {
+        tableName: `${stationId}_data_60m`,
+        rows: [{ ...hourRow(9), station_id: stationId }],
+      };
+    });
+    const older = { ...hourRow(23), cdate: '2026-09-22', ctime: '23:40:00' };
+    repository.latestRowsAtOrBeforeHour.mockResolvedValue({
+      tableName: 'S1125_data_60m',
+      rows: [older],
+    });
+    repository.listRows.mockResolvedValue({
+      tableName: 'S1125_data_60m',
+      rows: [older, { ...older, ctime: '23:05:00' }, { ...older, ctime: '22:00:00' }],
+    });
+
+    const read = await parameterValuesService.prepareHomeHourlyReader(stationIds, access, cutoff);
+    const [history, retried] = await Promise.all([read('S1125'), read('S1126')]);
+    await expect(read('S1127')).rejects.toThrow('Source table removed');
+
+    expect(history.data.map((row) => row.ctime)).toEqual(['23:40:00', '23:05:00']);
+    expect(retried.data).toMatchObject([{ station_id: 'S1126', ctime: '09:00:00' }]);
+    expect(repository.latestRowsForNativeHomeHour.mock.calls).toEqual([
+      [{ stationId: 'S1126', interval: '60m' }, cutoff],
+      [{ stationId: 'S1127', interval: '60m' }, cutoff],
+    ]);
+    expect(repository.latestRowsAtOrBeforeHour.mock.calls).toEqual([
+      [{ stationId: 'S1125', interval: '60m' }, cutoff],
+    ]);
+    expect(repository.listRows.mock.calls).toEqual([
+      [{ stationId: 'S1125', interval: '60m', startDate: '2026-09-22', endDate: '2026-09-22' }],
+    ]);
   });
 
   it('reads only the older day when the native completed-hour query is empty', async () => {

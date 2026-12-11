@@ -510,7 +510,7 @@ export const connectionRequestsService = {
       data,
       actorUserId,
       factoryViewScope,
-      true,
+      'home',
     );
 
     return { data: dataWithLatestHourlyMeasurements, meta: { total: data.length } };
@@ -648,7 +648,7 @@ export const connectionRequestsService = {
       data,
       0,
       'ALL',
-      true,
+      'public-map',
     );
 
     return { data: dataWithLatestHourlyMeasurements, meta: { total: data.length } };
@@ -3467,10 +3467,41 @@ async function populateLatestHourlyMeasurements<
   factories: TFactory[],
   actorUserId: number,
   factoryViewScope: AccessScope,
-  homeDashboard = false,
+  mode: 'overview' | 'home' | 'public-map' = 'overview',
 ): Promise<TFactory[]> {
+  const homeDashboard = mode !== 'overview';
   const now = nowProvider();
   const latestCompletedBangkokHour = toBangkokDateHour(new Date(now.getTime() - 60 * 60 * 1000));
+  const access = { actorUserId, scope: factoryViewScope };
+  let readLatestHourly = (stationId: string) =>
+    parameterValuesService.latestHourly(
+      stationId,
+      access,
+      latestCompletedBangkokHour ?? undefined,
+      ...(homeDashboard ? [{ homeHour: true } as const] : []),
+    );
+
+  if (mode === 'public-map' && latestCompletedBangkokHour) {
+    const stationIds = new Set<string>();
+    for (const factory of factories) {
+      for (const { stationId } of factory.measurementPoints) {
+        if (stationId && isSafeStationId(stationId)) stationIds.add(stationId);
+      }
+    }
+
+    if (stationIds.size > 0) {
+      try {
+        readLatestHourly = await parameterValuesService.prepareHomeHourlyReader(
+          [...stationIds],
+          access,
+          latestCompletedBangkokHour,
+        );
+      } catch {
+        logger.warn('[operator-factories] Failed to prepare hourly measurement lookup');
+      }
+    }
+  }
+
   const factoriesWithLatestMeasurements = await Promise.all(
     factories.map(async (factory) => {
       const measurementPoints = await Promise.all(
@@ -3478,8 +3509,7 @@ async function populateLatestHourlyMeasurements<
           ...point,
           ...(await loadLatestHourlyMeasurementData(
             point.stationId,
-            actorUserId,
-            factoryViewScope,
+            readLatestHourly,
             point.parameters,
             latestCompletedBangkokHour,
             homeDashboard,
@@ -3571,8 +3601,7 @@ async function listFactoryMainTypeLabelsForDashboard(
 
 async function loadLatestHourlyMeasurementData(
   stationId: string | null,
-  actorUserId: number,
-  factoryViewScope: AccessScope,
+  readLatestHourly: (stationId: string) => ReturnType<typeof parameterValuesService.latestHourly>,
   parameterDisplayNames: string[],
   cutoff: DateHour | null,
   strictParameters = false,
@@ -3636,15 +3665,7 @@ async function loadLatestHourlyMeasurementData(
   if (!stationId || !isSafeStationId(stationId) || !cutoff) return project([]);
 
   try {
-    const result = await parameterValuesService.latestHourly(
-      stationId,
-      {
-        actorUserId,
-        scope: factoryViewScope,
-      },
-      cutoff,
-      ...(strictParameters ? [{ homeHour: true } as const] : []),
-    );
+    const result = await readLatestHourly(stationId);
     return project(result.data);
   } catch (error) {
     if (error instanceof NotFoundError || error instanceof ForbiddenError) return project([]);
