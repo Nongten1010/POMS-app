@@ -144,11 +144,23 @@ export const parameterValuesService = {
     cutoff?: HourlyMeasurementCutoff,
     options?: { homeHour?: boolean },
   ): Promise<LatestHourlyParameterValuesResultDTO> {
-    await ensureStationAccess(stationId, access);
+    const registeredParameters = await parameterValuesRepository.listAccessibleStationParameters(
+      stationId,
+      access,
+    );
+    if (registeredParameters === null) {
+      throw new ForbiddenError(`Station ${stationId} is not available for this user`);
+    }
 
     const interval = '60m';
     const tableName = parameterValuesRepository.tableName(stationId, interval);
-    const exists = await parameterValuesRepository.tableExists(tableName);
+    const homeCutoff = options?.homeHour ? cutoff : undefined;
+    const tableFormat = homeCutoff
+      ? await parameterValuesRepository.homeHourlyTableFormat(tableName)
+      : undefined;
+    const exists = homeCutoff
+      ? tableFormat !== null
+      : await parameterValuesRepository.tableExists(tableName);
     if (!exists) {
       throw new NotFoundError(
         `Parameter value table ${env.PARAMETER_DB_SCHEMA}.${tableName} not found`,
@@ -156,16 +168,11 @@ export const parameterValuesService = {
     }
 
     const query = { stationId, interval } as const;
-    const result =
-      cutoff && options?.homeHour
-        ? await latestAvailableHomeHour(query, cutoff)
-        : cutoff
-          ? await parameterValuesRepository.latestRowsAtOrBeforeHour(query, cutoff)
-          : await parameterValuesRepository.latestRowsAtLatestTimestamp(query);
-    const registeredParameters = await parameterValuesRepository.listRegisteredParameters(
-      stationId,
-      access,
-    );
+    const result = homeCutoff
+      ? await latestAvailableHomeHour(query, homeCutoff, tableFormat === 'native')
+      : cutoff
+        ? await parameterValuesRepository.latestRowsAtOrBeforeHour(query, cutoff)
+        : await parameterValuesRepository.latestRowsAtLatestTimestamp(query);
     const filtered = filterRowsByRegisteredParameters(
       result.rows,
       registeredParameters,
@@ -517,12 +524,15 @@ export const parameterValuesService = {
 async function latestAvailableHomeHour(
   query: LatestParameterValueQuery,
   cutoff: HourlyMeasurementCutoff,
+  nativeDateTime: boolean,
 ): Promise<{ tableName: string; rows: Record<string, unknown>[] }> {
-  const currentDay = await parameterValuesRepository.listRows({
-    ...query,
-    startDate: cutoff.date,
-    endDate: cutoff.date,
-  });
+  const currentDay = nativeDateTime
+    ? await parameterValuesRepository.latestRowsForNativeHomeHour(query, cutoff)
+    : await parameterValuesRepository.listRows({
+        ...query,
+        startDate: cutoff.date,
+        endDate: cutoff.date,
+      });
   const completedRows = currentDay.rows
     .filter((row) => {
       const hour = parseHour(row.ctime);

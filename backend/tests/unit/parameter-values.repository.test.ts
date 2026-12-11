@@ -79,6 +79,7 @@ mockRowsQuery = {
 };
 
 const mockParameterSourceDb = {
+  raw: jest.fn<(sql: string, bindings: string[]) => Promise<Record<string, unknown>[]>>(),
   withSchema: jest.fn(),
 };
 
@@ -86,6 +87,7 @@ jest.mock('../../src/config/parameter-source-database', () => ({
   parameterSourceDb: mockParameterSourceDb,
 }));
 
+import { env } from '../../src/config/env';
 import {
   buildStationAccessQueryForTests,
   buildWaitingConnectionStationAccessQueryForTests,
@@ -153,6 +155,37 @@ describe('parameterValuesRepository', () => {
     expect(mockSameDateAndWhere).toHaveBeenCalledWith('ctime', '<=', '20:59:59.9999999');
     expect(result.rows[0]).toMatchObject({ cdate: '2026-08-08', ctime: '20:00:00' });
   });
+
+  it.each([
+    { hour: 0, upperBound: ['01:00:00'] },
+    { hour: 23, upperBound: [] },
+  ])(
+    'binds the next-hour boundary when reading native hour $hour',
+    async ({ hour, upperBound }) => {
+      const ctime = new Date(Date.UTC(1970, 0, 1, hour, 59, 59, 999));
+      mockParameterSourceDb.raw.mockResolvedValue([{ cdate: new Date('2026-08-08'), ctime }]);
+
+      const result = await parameterValuesRepository.latestRowsForNativeHomeHour(
+        { stationId: 'S0001', interval: '60m' },
+        { date: '2026-08-08', hour },
+      );
+
+      expect(mockParameterSourceDb.raw).toHaveBeenCalledTimes(1);
+      const [sql, bindings] = mockParameterSourceDb.raw.mock.calls[0];
+      expect(sql).toContain('ORDER BY DATEPART(hour, ctime) DESC');
+      expect(sql.includes('ctime < ?')).toBe(upperBound.length > 0);
+      expect(bindings).toEqual([
+        env.PARAMETER_DB_SCHEMA,
+        'S0001_data_60m',
+        '2026-08-08',
+        ...upperBound,
+      ]);
+      expect(result.rows[0]).toEqual({
+        cdate: '2026-08-08',
+        ctime: `${String(hour).padStart(2, '0')}:59:59`,
+      });
+    },
+  );
 
   it('uses current connected measurement points for station access and registered parameters', () => {
     const sql = buildStationAccessQueryForTests({ actorUserId: 42, scope: 'OWN_FACTORY' })

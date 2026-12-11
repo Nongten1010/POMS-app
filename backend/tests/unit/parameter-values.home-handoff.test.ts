@@ -4,6 +4,9 @@ jest.mock('../../src/modules/parameter-values/parameter-values.repository', () =
   parameterValuesRepository: {
     canAccessStation: jest.fn(),
     earliestMeasurementDate: jest.fn(),
+    homeHourlyTableFormat: jest.fn(),
+    latestRowsForNativeHomeHour: jest.fn(),
+    listAccessibleStationParameters: jest.fn(),
     listRegisteredParameters: jest.fn(),
     listRows: jest.fn(),
     latestRowsAtOrBeforeHour: jest.fn(),
@@ -52,7 +55,9 @@ describe('home handoff measurement calculations', () => {
     jest.setSystemTime(new Date('2026-09-23T03:30:00.000Z'));
     repository.canAccessStation.mockResolvedValue(true);
     repository.tableExists.mockResolvedValue(true);
+    repository.homeHourlyTableFormat.mockResolvedValue('legacy');
     repository.earliestMeasurementDate.mockResolvedValue(null);
+    repository.listAccessibleStationParameters.mockResolvedValue(['CO (ppm)']);
     repository.listRegisteredParameters.mockResolvedValue(['CO (ppm)']);
     repository.latestRowsAtOrBeforeHour.mockResolvedValue({
       tableName: 'S1125_data_60m',
@@ -636,6 +641,81 @@ describe('home handoff measurement calculations', () => {
     expect(result.data.map((row) => row.ctime)).toEqual(['09:20:00', '09:05:00']);
   });
 
+  it('uses the completed-hour query for native date and time columns', async () => {
+    repository.homeHourlyTableFormat.mockResolvedValue('native');
+    repository.latestRowsForNativeHomeHour.mockResolvedValue({
+      tableName: 'S1125_data_60m',
+      rows: [
+        { ...hourRow(9, 40), ctime: '09:05:00', co_units: '%' },
+        { ...hourRow(9, 50), ctime: '09:20:00', utime: '09:40:00', co_units: 'ppm' },
+        { ...hourRow(9, 60), ctime: '09:20:00', utime: '09:50:00', co_units: 'ppm' },
+      ],
+    });
+    const cutoff = { date: '2026-09-23', hour: 9 };
+
+    const result = await parameterValuesService.latestHourly('S1125', access, cutoff, {
+      homeHour: true,
+    });
+
+    expect(repository.homeHourlyTableFormat).toHaveBeenCalledWith('S1125_data_60m');
+    expect(repository.latestRowsForNativeHomeHour).toHaveBeenCalledWith(
+      { stationId: 'S1125', interval: '60m' },
+      cutoff,
+    );
+    expect(repository.listRows).not.toHaveBeenCalled();
+    expect(repository.latestRowsAtOrBeforeHour).not.toHaveBeenCalled();
+    expect(repository.tableExists).not.toHaveBeenCalled();
+    expect(result.data.map((row) => row.co_value)).toEqual([60, 50, 40]);
+  });
+
+  it('reads only the older day when the native completed-hour query is empty', async () => {
+    const older = { ...hourRow(23), cdate: '2026-09-22', ctime: '23:40:00' };
+    repository.homeHourlyTableFormat.mockResolvedValue('native');
+    repository.latestRowsForNativeHomeHour.mockResolvedValue({
+      tableName: 'S1125_data_60m',
+      rows: [],
+    });
+    repository.latestRowsAtOrBeforeHour.mockResolvedValue({
+      tableName: 'S1125_data_60m',
+      rows: [older],
+    });
+    repository.listRows.mockResolvedValue({
+      tableName: 'S1125_data_60m',
+      rows: [older, { ...older, ctime: '23:05:00' }, { ...older, ctime: '22:00:00' }],
+    });
+    const cutoff = { date: '2026-09-23', hour: 9 };
+
+    const result = await parameterValuesService.latestHourly('S1125', access, cutoff, {
+      homeHour: true,
+    });
+
+    expect(repository.latestRowsAtOrBeforeHour).toHaveBeenCalledWith(
+      { stationId: 'S1125', interval: '60m' },
+      cutoff,
+    );
+    expect(repository.listRows).toHaveBeenCalledTimes(1);
+    expect(repository.listRows).toHaveBeenCalledWith({
+      stationId: 'S1125',
+      interval: '60m',
+      startDate: '2026-09-22',
+      endDate: '2026-09-22',
+    });
+    expect(result.data.map((row) => row.ctime)).toEqual(['23:40:00', '23:05:00']);
+  });
+
+  it('returns not found for a missing home hourly table without attempting to read rows', async () => {
+    repository.homeHourlyTableFormat.mockResolvedValue(null);
+    const cutoff = { date: '2026-09-23', hour: 9 };
+
+    await expect(
+      parameterValuesService.latestHourly('S1125', access, cutoff, { homeHour: true }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(repository.latestRowsForNativeHomeHour).not.toHaveBeenCalled();
+    expect(repository.latestRowsAtOrBeforeHour).not.toHaveBeenCalled();
+    expect(repository.listRows).not.toHaveBeenCalled();
+  });
+
   it('falls back across dates to all rows in the latest available completed hour', async () => {
     const older = { ...hourRow(23), cdate: '2026-09-22', ctime: '23:40:00' };
     repository.listRows
@@ -777,6 +857,8 @@ describe('home handoff measurement calculations', () => {
       access,
       options,
     );
+    expect(repository.listAccessibleStationParameters).toHaveBeenCalledTimes(2);
+    expect(repository.listRegisteredParameters).toHaveBeenCalledTimes(1);
     expect(home.data[0].data_completeness_percent).toBe(50);
     expect(standard.data[0]).not.toHaveProperty('data_completeness_percent');
     expect(evaluateHomeMeasurementRows(home.data, ['CO (ppm)'], options)['CO (ppm)']).toEqual(

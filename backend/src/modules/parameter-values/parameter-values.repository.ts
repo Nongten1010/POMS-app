@@ -52,13 +52,25 @@ export const parameterValuesRepository = {
   },
 
   async tableExists(tableName: string): Promise<boolean> {
-    const row = await parameterSourceDb('sys.tables as t')
-      .join('sys.schemas as s', 't.schema_id', 's.schema_id')
-      .where('s.name', env.PARAMETER_DB_SCHEMA)
-      .where('t.name', tableName)
-      .select('t.object_id')
-      .first();
+    const row = await parameterTableQuery(tableName).first('t.object_id');
     return Boolean(row);
+  },
+
+  async homeHourlyTableFormat(tableName: string): Promise<'native' | 'legacy' | null> {
+    const table = await parameterTableQuery(tableName)
+      .leftJoin('sys.columns as d', function joinDateColumn() {
+        this.on('d.object_id', 't.object_id').andOnVal('d.name', 'cdate');
+      })
+      .leftJoin('sys.columns as c', function joinTimeColumn() {
+        this.on('c.object_id', 't.object_id').andOnVal('c.name', 'ctime');
+      })
+      .first<{ dateType: string | null; timeType: string | null }>(
+        parameterSourceDb.raw('TYPE_NAME(d.system_type_id) AS dateType'),
+        parameterSourceDb.raw('TYPE_NAME(c.system_type_id) AS timeType'),
+      );
+
+    if (!table) return null;
+    return table.dateType === 'date' && table.timeType === 'time' ? 'native' : 'legacy';
   },
 
   async listTables(): Promise<ParameterValuesTableDTO[]> {
@@ -227,13 +239,22 @@ export const parameterValuesRepository = {
     stationId: string,
     access: ParameterValueAccessContext,
   ): Promise<string[]> {
+    return (await this.listAccessibleStationParameters(stationId, access)) ?? [];
+  },
+
+  async listAccessibleStationParameters(
+    stationId: string,
+    access: ParameterValueAccessContext,
+  ): Promise<string[] | null> {
     const rows = await buildStationAccessQuery(access)
       .where((builder) => {
         builder.where('p.point_code', stationId).orWhere('p.point_name', stationId);
       })
       .select<RegisteredParameterRow[]>('p.parameters_json', 'p.instruments_json');
 
-    return uniqueRegisteredParameters(rows.flatMap((row) => parseRegisteredParametersFromRow(row)));
+    return rows.length === 0
+      ? null
+      : uniqueRegisteredParameters(rows.flatMap(parseRegisteredParametersFromRow));
   },
 
   async listRegisteredParametersForConnectionTest(
@@ -328,6 +349,32 @@ export const parameterValuesRepository = {
       tableName,
       rows: rows.map(serializeRow),
     };
+  },
+
+  async latestRowsForNativeHomeHour(
+    query: LatestParameterValueQuery,
+    cutoff: HourlyMeasurementCutoff,
+  ): Promise<{ rows: Record<string, unknown>[]; tableName: string }> {
+    const tableName = this.tableName(query.stationId, query.interval);
+    const bindings = [env.PARAMETER_DB_SCHEMA, tableName, cutoff.date];
+    const hasNextHour = cutoff.hour < 23;
+    if (hasNextHour) bindings.push(`${String(cutoff.hour + 1).padStart(2, '0')}:00:00`);
+
+    // WITH TIES retains all parameter rows in the selected hour. The outer sort
+    // preserves the original time ordering even when serialization truncates fractions.
+    const rows = await parameterSourceDb.raw<Record<string, unknown>[]>(
+      `SELECT latest.*
+       FROM (
+         SELECT TOP (1) WITH TIES *
+         FROM ??.??
+         WHERE cdate = ? AND ctime IS NOT NULL ${hasNextHour ? 'AND ctime < ?' : ''}
+         ORDER BY DATEPART(hour, ctime) DESC
+       ) AS latest
+       ORDER BY latest.ctime DESC`,
+      bindings,
+    );
+
+    return { tableName, rows: rows.map(serializeRow) };
   },
 
   async latestRow(
@@ -432,6 +479,13 @@ export const parameterValuesRepository = {
     };
   },
 };
+
+function parameterTableQuery(tableName: string) {
+  return parameterSourceDb('sys.tables as t')
+    .join('sys.schemas as s', 't.schema_id', 's.schema_id')
+    .where('s.name', env.PARAMETER_DB_SCHEMA)
+    .where('t.name', tableName);
+}
 
 function parseRegisteredParametersFromRow(row: RegisteredParameterRow): string[] {
   const instrumentParameters = parseInstrumentParameters(row.instruments_json);
