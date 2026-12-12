@@ -794,6 +794,67 @@ describe('home handoff measurement calculations', () => {
     ]);
   });
 
+  it('prepares unfiltered snapshot rows separately from missing tables and read failures', async () => {
+    const cutoff = { date: '2026-09-23', hour: 9 };
+    const stationIds = ['S1125', 'S1126', 'S1127'];
+    const first = { ...hourRow(9), ctime: '09:20:00', co_units: 'ppm', nox_value: 12 };
+    const second = { ...hourRow(9), ctime: '09:05:00', co_units: 'ppm', nox_value: 10 };
+    repository.homeHourlyTableFormats.mockResolvedValue(
+      new Map([
+        ['S1125_data_60m', 'native'],
+        ['S1126_data_60m', 'native'],
+      ]),
+    );
+    repository.latestRowsForNativeHomeHours.mockResolvedValue(
+      new Map([['S1125', { tableName: 'S1125_data_60m', rows: [second, first] }]]),
+    );
+    repository.latestRowsForNativeHomeHour.mockRejectedValueOnce(new Error('Source unavailable'));
+
+    const read = await parameterValuesService.prepareRawHomeHourlyReader(stationIds, cutoff, {
+      maxConcurrency: 2,
+    });
+    await expect(read('S1125')).resolves.toEqual({
+      tableName: 'S1125_data_60m',
+      rows: [first, second],
+    });
+    await expect(read('S1127')).resolves.toBeUndefined();
+    await expect(read('S1126')).rejects.toThrow('Source unavailable');
+    expect(repository.listAccessibleStationParametersForHome).not.toHaveBeenCalled();
+  });
+
+  it('applies the actor station and parameter access to supplied snapshot rows without a source read', async () => {
+    const stationIds = ['S1125', 'S1126', 'S1127'];
+    repository.listAccessibleStationParametersForHome.mockResolvedValue(
+      new Map([
+        ['S1125', ['CO (ppm)']],
+        ['S1127', ['CO (ppm)']],
+      ]),
+    );
+    const rows = [{ ...hourRow(9), co_units: 'ppm', nox_value: 12, nox_units: 'ppm' }];
+    const filteredRows = await parameterValuesService.prepareStoredHomeHourlyReader(
+      stationIds,
+      access,
+      { maxConcurrency: 2 },
+    );
+
+    expect(filteredRows('S1125', rows)).toMatchObject([
+      { cdate: '2026-09-23', ctime: '09:00:00', co_value: 50, co_status: 'Normal' },
+    ]);
+    expect(filteredRows('S1125', rows)[0]).not.toHaveProperty('nox_value');
+    expect(filteredRows('S1126', rows)).toEqual([]);
+    expect(filteredRows('S1127', undefined)).toEqual([]);
+    expect(repository.listAccessibleStationParametersForHome).toHaveBeenCalledWith(
+      stationIds,
+      access,
+      2,
+    );
+    expect(repository.homeHourlyTableFormats).not.toHaveBeenCalled();
+    expect(repository.latestRowsForNativeHomeHours).not.toHaveBeenCalled();
+    expect(repository.latestRowsForNativeHomeHour).not.toHaveBeenCalled();
+    expect(repository.latestRowsAtOrBeforeHour).not.toHaveBeenCalled();
+    expect(repository.listRows).not.toHaveBeenCalled();
+  });
+
   it('reads only the older day when the native completed-hour query is empty', async () => {
     const older = { ...hourRow(23), cdate: '2026-09-22', ctime: '23:40:00' };
     repository.homeHourlyTableFormat.mockResolvedValue('native');

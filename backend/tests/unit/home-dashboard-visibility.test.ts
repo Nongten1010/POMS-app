@@ -12,10 +12,13 @@ import {
 import { env } from '../../src/config/env';
 import {
   connectionRequestsService,
+  enableOperatorHomeHourlySnapshots,
   startPublicMapHourlyCache,
   waitForPublicMapHourlyCache,
 } from '../../src/modules/connection-requests/connection-requests.service';
 import type { FactorySummaryDTO } from '../../src/modules/connection-requests/connection-requests.types';
+import { homeHourlySnapshotRepository } from '../../src/modules/parameter-values/home-hourly-snapshot.repository';
+import { parameterValuesRepository } from '../../src/modules/parameter-values/parameter-values.repository';
 import { parameterValuesService } from '../../src/modules/parameter-values/parameter-values.service';
 import { signTestAccessToken } from '../helpers/live-authorization-fixture';
 
@@ -138,6 +141,120 @@ beforeEach(() => {
 afterEach(() => {
   connectionRequestsService.setClockForTests(() => new Date());
   jest.restoreAllMocks();
+});
+
+describe('durable Home hourly snapshots', () => {
+  const generation = '2026-09-23T09:30:00';
+
+  it('returns the same projection with station scope applied and no source reads after warmup', async () => {
+    pointRows = [point({ point_generation: generation })];
+    const baseline = await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+    jest.mocked(parameterValuesService.latestHourly).mockClear();
+    jest.mocked(parameterValuesService.prepareHomeHourlyReader).mockClear();
+    const authorizedStations = jest
+      .spyOn(parameterValuesRepository, 'listAccessibleStationParametersForHome')
+      .mockResolvedValue(new Map([['S0001', ['CO (ppm)', 'NOx (ppm)']]]));
+    const snapshots = jest.spyOn(homeHourlySnapshotRepository, 'read').mockResolvedValue({
+      hasCompleted: true,
+      snapshots: new Map([[11, {
+        connectedPointId: 11,
+        stationId: 'S0001',
+        pointGeneration: generation,
+        cutoff: '2026-09-23T09:00:00',
+        refreshedAt: new Date('2026-09-23T03:29:00Z'),
+        rows: latestHourlyFixture('S0001').data,
+      }]]),
+    });
+    const disable = enableOperatorHomeHourlySnapshots();
+    try {
+      const current = await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+      expect(current).toEqual(baseline);
+      expect(snapshots).toHaveBeenCalledWith([11]);
+      expect(authorizedStations).toHaveBeenCalledWith(
+        ['S0001'],
+        { actorUserId: 42, scope: 'ALL' },
+        expect.any(Number),
+      );
+      expect(parameterValuesService.latestHourly).not.toHaveBeenCalled();
+      expect(parameterValuesService.prepareHomeHourlyReader).not.toHaveBeenCalled();
+    } finally {
+      disable();
+    }
+  });
+
+  it('discards a replaced point generation without falling back to the source', async () => {
+    pointRows = [point({ point_generation: generation })];
+    jest.spyOn(homeHourlySnapshotRepository, 'read').mockResolvedValue({
+      hasCompleted: true,
+      snapshots: new Map([[11, {
+        connectedPointId: 11,
+        stationId: 'S0001',
+        pointGeneration: '2026-09-23T09:00:00',
+        cutoff: '2026-09-23T09:00:00',
+        refreshedAt: new Date('2026-09-23T03:29:00Z'),
+        rows: latestHourlyFixture('S0001').data,
+      }]]),
+    });
+    const disable = enableOperatorHomeHourlySnapshots();
+    try {
+      const result = await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+      expect(result.data[0].measurementPoints[0]).toMatchObject({
+        data: [],
+        latestMeasurement: { date: null, time: null, freshness: 'noData' },
+      });
+      expect(parameterValuesService.latestHourly).not.toHaveBeenCalled();
+      expect(parameterValuesService.prepareHomeHourlyReader).not.toHaveBeenCalled();
+    } finally {
+      disable();
+    }
+  });
+
+  it('keeps factory metadata and fails closed when the stored reading scope cannot be checked', async () => {
+    pointRows = [point({ point_generation: generation })];
+    jest
+      .spyOn(parameterValuesRepository, 'listAccessibleStationParametersForHome')
+      .mockRejectedValue(new Error('Database unavailable'));
+    jest.spyOn(homeHourlySnapshotRepository, 'read').mockResolvedValue({
+      hasCompleted: true,
+      snapshots: new Map([[11, {
+        connectedPointId: 11,
+        stationId: 'S0001',
+        pointGeneration: generation,
+        cutoff: '2026-09-23T09:00:00',
+        refreshedAt: new Date('2026-09-23T03:00:00Z'),
+        rows: latestHourlyFixture('S0001').data,
+      }]]),
+    });
+    const disable = enableOperatorHomeHourlySnapshots();
+    try {
+      const result = await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+      expect(result.data[0].measurementPoints[0]).toMatchObject({
+        stationId: 'S0001',
+        data: [],
+        latestMeasurement: { date: null, time: null, freshness: 'noData' },
+      });
+      expect(parameterValuesRepository.listAccessibleStationParametersForHome).toHaveBeenCalled();
+      expect(parameterValuesService.latestHourly).not.toHaveBeenCalled();
+      expect(parameterValuesService.prepareHomeHourlyReader).not.toHaveBeenCalled();
+    } finally {
+      disable();
+    }
+  });
+
+  it('uses the existing reader while the first complete sweep is running', async () => {
+    jest.spyOn(homeHourlySnapshotRepository, 'read').mockResolvedValue({
+      hasCompleted: false,
+      snapshots: new Map(),
+    });
+    const disable = enableOperatorHomeHourlySnapshots();
+    try {
+      const result = await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+      expect(result.data[0].measurementPoints[0].latestMeasurement?.freshness).toBe('current');
+      expect(parameterValuesService.prepareHomeHourlyReader).toHaveBeenCalled();
+    } finally {
+      disable();
+    }
+  });
 });
 
 describe('home dashboard visibility projection', () => {

@@ -57,6 +57,7 @@ import {
   type FactoryProfileSyncSource,
 } from './connected-factory-profile';
 import {
+  HOME_POINT_GENERATION,
   CANCELLABLE_CONNECTION_REQUEST_STATUSES,
   CONNECTION_REQUEST_STATUS,
   CONNECTION_REQUEST_SUBMISSION_SOURCE,
@@ -231,6 +232,7 @@ interface CurrentFactoryMeasurementPointRow {
   factory_front_photos_json: string | null;
   factory_logo_json: string | null;
   documents_json: string | null;
+  point_generation?: string;
 }
 
 interface CurrentPomsFactoryNameRow {
@@ -1026,12 +1028,19 @@ export const connectionRequestsRepository = {
   async listConnectedMeasurementPointsForFactories(
     factoryIds: string[],
     eligibleFactoryIds: number[] = [],
+    options?: { includeHomeGeneration: boolean },
   ): Promise<CurrentFactoryMeasurementPointDTO[]> {
     const lookupKeys = [...new Set(factoryIds.filter((factoryId) => factoryId.trim().length > 0))];
     const eligibleLookupIds = [...new Set(eligibleFactoryIds.filter(Number.isInteger))];
     if (lookupKeys.length === 0 && eligibleLookupIds.length === 0) return [];
 
     const query = buildConnectedMeasurementPointsQuery(lookupKeys, eligibleLookupIds);
+    if (options?.includeHomeGeneration) {
+      const source = factoryProfileReadTable('cems_wpms_connected_measurement_points');
+      query.select(
+        db.raw('CONVERT(varchar(33), ??, 126) AS point_generation', [`${source}.updated_at`]),
+      );
+    }
     const rows = await query
       .select<
         CurrentFactoryMeasurementPointRow[]
@@ -1046,6 +1055,7 @@ export const connectionRequestsRepository = {
       factoryStatus: statuses.get(row)?.factory.status,
       homeVisibility: homeMeasurementPointVisibility(row),
       connectedPointId: Number(row.id),
+      ...(row.point_generation === undefined ? {} : { [HOME_POINT_GENERATION]: row.point_generation }),
       sourceMeasurementPointId: Number(row.source_measurement_point_id),
       sourceRequestId: Number(row.source_request_id),
       pointType: row.point_type,
@@ -4704,7 +4714,28 @@ function applyConnectedFactoryLookup(
   factoryIds: string[],
   eligibleFactoryIds: number[],
 ): void {
+  // Pack large sets into scalar JSON parameters so the entire lookup retains SQL ordering.
+  const pack = factoryIds.length + eligibleFactoryIds.length > 2_000;
   query.where((lookupBuilder) => {
+    if (pack) {
+      if (factoryIds.length > 0) {
+        const factoryKeys = db.select('lookup_id').from(
+          db.raw("OPENJSON(?) WITH (lookup_id nvarchar(4000) '$')", [JSON.stringify(factoryIds)]),
+        );
+        lookupBuilder.whereIn('factory_id', factoryKeys);
+      }
+      if (eligibleFactoryIds.length > 0) {
+        const eligibleKeys = db.select('lookup_id').from(
+          db.raw("OPENJSON(?) WITH (lookup_id bigint '$')", [JSON.stringify(eligibleFactoryIds)]),
+        );
+        if (factoryIds.length > 0) {
+          lookupBuilder.orWhereIn('eligible_factory_id', eligibleKeys);
+        } else {
+          lookupBuilder.whereIn('eligible_factory_id', eligibleKeys);
+        }
+      }
+      return;
+    }
     if (factoryIds.length > 0) lookupBuilder.whereIn('factory_id', factoryIds);
     if (eligibleFactoryIds.length > 0) {
       if (factoryIds.length > 0) {

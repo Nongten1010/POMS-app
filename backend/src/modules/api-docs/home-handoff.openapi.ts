@@ -354,6 +354,9 @@ const timestampRules =
 const operatorDashboardScopeRules =
   'ระบบใช้สิทธิ์ dashboard:view ของผู้เรียกทั้งตอนเลือกโรงงานและอ่านค่าตรวจวัดรายชั่วโมง เมื่อสิทธิ์เป็น IN_REGION และไม่ได้ระบุภาคเฉพาะในสิทธิ์ของเมนู ระบบจะใช้ภาคที่กำหนดในบัญชีผู้ใช้';
 
+const operatorDashboardHourlyDataRules =
+  'เมื่อเตรียมค่ารายชั่วโมงครั้งแรกครบ ระบบอ่านชุดที่ worker บันทึกไว้ใน POMS ค่าที่ต้นทางเพิ่งส่งจะปรากฏเมื่อ worker อ่านจุดนั้นสำเร็จ หากจุดใหม่หรือข้อมูลประจำจุดเปลี่ยนและยังไม่มีชุดพร้อมอ่าน latestMeasurement คืน freshness=noData, date=null, time=null และ data=[] ชุดเก่าที่ยังตรงกับจุดคงวันเวลาตรวจวัดจริง ระหว่างเตรียมข้อมูลครั้งแรกระบบยังอ่านค่าจากต้นทาง';
+
 const publicMapHourlyDataRules =
   'แผนที่สาธารณะเตรียมค่าตรวจวัดรายชั่วโมงเบื้องหลังเมื่อเริ่มบริการและเมื่อขึ้นนาทีใหม่ ค่าที่ต้นทางเพิ่งส่งอาจปรากฏเมื่ออ่านรอบถัดไปสำเร็จ เมื่ออ่านต้นทางล้มเหลว ระบบใช้ชุดล่าสุดที่อ่านสำเร็จได้ภายใน 120 วินาทีจากเวลาเริ่มอ่านชุดนั้น หากไม่มีชุดที่ยังใช้ได้ คำขอรอรอบที่กำลังเตรียมข้อมูลได้สูงสุด 15 วินาที แล้วอ่านค่าจากต้นทางหากยังไม่มีชุดที่ใช้ได้ หากไม่พบข้อมูลที่ตรงกับจุดเชื่อมต่อและชุดพารามิเตอร์ปัจจุบัน ระบบอ่านค่าของจุดนั้นจากต้นทาง ทุกคำขอตรวจการแสดงผลของโรงงาน จุดวัด และพารามิเตอร์ตามสถานะปัจจุบัน และคำนวณ freshness กับ hasLatestHourlyMeasurement จากเวลาตรวจวัดจริงเทียบกับชั่วโมงล่าสุดที่จบแล้วตาม Asia/Bangkok ตัวกรอง systemType เลือกโรงงานที่มีจุดแสดงผลในระบบที่ระบุ และคืนจุดที่แสดงผลได้ทั้งหมดของโรงงานที่ผ่านตัวกรอง';
 
@@ -399,6 +402,7 @@ export function decorateHomeHandoffPaths(paths: Record<string, Schema>): Record<
         description: [
           operation.description,
           path === '/operator-factory-dashboard' ? operatorDashboardScopeRules : undefined,
+          path === '/operator-factory-dashboard' ? operatorDashboardHourlyDataRules : undefined,
           path === '/public/factory-map-points' ? publicMapHourlyDataRules : undefined,
           timestampRules,
           parameterColumnRules,
