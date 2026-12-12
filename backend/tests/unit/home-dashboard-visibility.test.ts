@@ -143,6 +143,157 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+describe('Home dashboard connected point reads', () => {
+  let restoreSnapshotMode: () => void;
+
+  beforeEach(() => {
+    jest.spyOn(homeHourlySnapshotRepository, 'read').mockResolvedValue({
+      hasCompleted: false,
+      snapshots: new Map(),
+    });
+    restoreSnapshotMode = enableOperatorHomeHourlySnapshots();
+  });
+
+  afterEach(() => restoreSnapshotMode());
+
+  it('shares overlapping point and snapshot queries while keeping authorization and later reads independent', async () => {
+    const generation = '2026-09-23T09:30:00';
+    pointRows = [point({ point_generation: generation })];
+    jest
+      .mocked(connectionRequestsRepository.listFavoriteFactoryIds)
+      .mockImplementation(async (actorUserId) => (actorUserId === 42 ? [factory.factoryId] : []));
+    const pointQuery = jest.spyOn(db.client, 'runner').mockImplementation(() => ({
+      run: async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return pointRows;
+      },
+    }));
+    const snapshotQuery = jest
+      .mocked(homeHourlySnapshotRepository.read)
+      .mockImplementation(async ([id]) => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const stationId = id === 11 ? 'S0001' : 'S0002';
+        return {
+          hasCompleted: true,
+          snapshots: new Map([
+            [
+              id,
+              {
+                connectedPointId: id,
+                stationId,
+                pointGeneration: generation,
+                cutoff: '2026-09-23T09:00:00',
+                refreshedAt: new Date('2026-09-23T03:29:00Z'),
+                rows: latestHourlyFixture(stationId).data,
+              },
+            ],
+          ]),
+        };
+      });
+    const stationScope = jest
+      .spyOn(parameterValuesRepository, 'listAccessibleStationParametersForHome')
+      .mockImplementation(
+        async (stations) =>
+          new Map(stations.map((station) => [station, ['CO (ppm)', 'NOx (ppm)']])),
+      );
+    const actors = [42, 43, 44, 45];
+    const load = (actorUserId: number) =>
+      connectionRequestsService.listOperatorFactoryDashboard(actorUserId, 'ALL');
+
+    const results = await Promise.all(actors.map(load));
+
+    expect(pointQuery).toHaveBeenCalledTimes(1);
+    expect(snapshotQuery.mock.calls).toEqual([[[11]]]);
+    expect(connectionRequestsRepository.listFactoriesForAccess).toHaveBeenCalledTimes(4);
+    expect(stationScope.mock.calls.map(([, access]) => access.actorUserId).sort()).toEqual(actors);
+    expect(results.map(({ data }) => data[0].isFavorite)).toEqual([true, false, false, false]);
+    for (const { data } of results) {
+      expect(data[0].measurementPoints[0]).toMatchObject({
+        stationId: 'S0001',
+        latestMeasurement: { freshness: 'current' },
+      });
+    }
+
+    await load(42);
+    expect(snapshotQuery.mock.calls).toEqual([[[11]], [[11]]]);
+    pointRows = [point({ id: 12, point_code: 'S0002', point_generation: generation })];
+    const refreshed = await load(42);
+    expect(pointQuery).toHaveBeenCalledTimes(3);
+    expect(snapshotQuery.mock.calls).toEqual([[[11]], [[11]], [[12]]]);
+    expect(refreshed.data[0].measurementPoints[0].stationId).toBe('S0002');
+  });
+
+  it('keeps overlapping point lookups for different authorized factories separate', async () => {
+    const secondFactory = {
+      ...factory,
+      id: 2,
+      eligibleFactoryId: 18,
+      factoryId: 'factory-2',
+      newRegistrationNo: 'REG-2',
+    };
+    jest
+      .mocked(connectionRequestsRepository.listFactoriesForAccess)
+      .mockImplementation(async ({ actorUserId }) => [
+        actorUserId === 42 ? factory : secondFactory,
+      ]);
+    const pointQuery = jest.spyOn(db.client, 'runner').mockImplementation((value: unknown) => ({
+      run: async () => {
+        const { bindings } = (value as Knex.QueryBuilder).toSQL();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return bindings.includes(secondFactory.factoryId)
+          ? [
+              point({
+                id: 12,
+                eligible_factory_id: secondFactory.eligibleFactoryId,
+                factory_id: secondFactory.factoryId,
+                point_code: 'S0002',
+              }),
+            ]
+          : [point()];
+      },
+    }));
+
+    const results = await Promise.all(
+      [42, 43].map((actorUserId) =>
+        connectionRequestsService.listOperatorFactoryDashboard(actorUserId, 'OWN_FACTORY'),
+      ),
+    );
+
+    expect(pointQuery).toHaveBeenCalledTimes(2);
+    expect(
+      results.map(({ data }) =>
+        data.map(({ factoryId, measurementPoints }) => ({
+          factoryId,
+          stations: measurementPoints.map(({ stationId }) => stationId),
+        })),
+      ),
+    ).toEqual([
+      [{ factoryId: 'factory-1', stations: ['S0001'] }],
+      [{ factoryId: 'factory-2', stations: ['S0002'] }],
+    ]);
+  });
+
+  it('retries an overlapping point query after its rejection', async () => {
+    const failure = new Error('Temporary connected point read failure');
+    const pointLookup = jest
+      .spyOn(connectionRequestsRepository, 'listConnectedMeasurementPointsForFactories')
+      .mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        throw failure;
+      });
+
+    const load = () => connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+    const results = await Promise.allSettled([load(), load()]);
+    expect(results).toEqual([
+      { status: 'rejected', reason: failure },
+      { status: 'rejected', reason: failure },
+    ]);
+    expect(pointLookup).toHaveBeenCalledTimes(1);
+    await expect(load()).resolves.toMatchObject({ meta: { total: 1 } });
+    expect(pointLookup).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('durable Home hourly snapshots', () => {
   const generation = '2026-09-23T09:30:00';
 

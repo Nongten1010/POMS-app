@@ -186,6 +186,18 @@ const DESIGN_REVIEW_STATUSES: ConnectionRequestStatus[] = [
 let nowProvider = () => new Date();
 let useOperatorHomeHourlySnapshots = false;
 
+type OperatorHomePointLookup = Parameters<
+  typeof connectionRequestsRepository.listConnectedMeasurementPointsForFactories
+>;
+const pendingOperatorHomePointReads = new Map<
+  string,
+  Promise<CurrentFactoryMeasurementPointDTO[]>
+>();
+const pendingOperatorHomeSnapshotReads = new Map<
+  string,
+  ReturnType<typeof homeHourlySnapshotRepository.read>
+>();
+
 export function enableOperatorHomeHourlySnapshots(): () => void {
   useOperatorHomeHourlySnapshots = true;
   return () => {
@@ -496,18 +508,15 @@ export const connectionRequestsService = {
     const factoryIdByEligibleFactoryId = buildEligibleFactoryIdMap(eligibleVisibleFactories);
     const factoryLookupKeys = [...factoryIdByLookupKey.keys()];
     const eligibleFactoryIds = [...factoryIdByEligibleFactoryId.keys()];
-    const connectedPointLookup: Parameters<
-      typeof connectionRequestsRepository.listConnectedMeasurementPointsForFactories
-    > = eligibleFactoryIds.length > 0 ? [factoryLookupKeys, eligibleFactoryIds] : [factoryLookupKeys];
+    const connectedPointLookup: OperatorHomePointLookup =
+      eligibleFactoryIds.length > 0 ? [factoryLookupKeys, eligibleFactoryIds] : [factoryLookupKeys];
     if (useOperatorHomeHourlySnapshots) {
       connectedPointLookup[2] = { includeHomeGeneration: true };
     }
     const [normalizedFactories, connectedPoints, favoriteFactoryIds, factoryMainTypeLabels] =
       await Promise.all([
         normalizeReadFactoryAreas(visibleFactories),
-        connectionRequestsRepository.listConnectedMeasurementPointsForFactories(
-          ...connectedPointLookup,
-        ),
+        readOperatorHomeConnectedPoints(connectedPointLookup),
         connectionRequestsRepository.listFavoriteFactoryIds(actorUserId),
         listFactoryMainTypeLabelsForDashboard(eligibleVisibleFactories),
       ]);
@@ -3606,6 +3615,30 @@ function toStringOrNull(value: string | number | null | undefined): string | nul
   return String(value);
 }
 
+function readSharedOperatorHomeData<T>(
+  reads: Map<string, Promise<T>>,
+  key: string,
+  load: () => Promise<T>,
+): Promise<T> {
+  const pending = reads.get(key);
+  if (pending) return pending;
+
+  const read = load().finally(() => {
+    reads.delete(key);
+  });
+  reads.set(key, read);
+  return read;
+}
+
+function readOperatorHomeConnectedPoints(
+  lookup: OperatorHomePointLookup,
+): Promise<CurrentFactoryMeasurementPointDTO[]> {
+  // Each caller has already scoped the factories before a matching read can share work.
+  return readSharedOperatorHomeData(pendingOperatorHomePointReads, JSON.stringify(lookup), () =>
+    connectionRequestsRepository.listConnectedMeasurementPointsForFactories(...lookup),
+  );
+}
+
 async function readOperatorHomeHourlySnapshots(
   points: OperatorFactoryMeasurementPointDTO[],
   sources: ReadonlyMap<OperatorFactoryMeasurementPointDTO, CurrentFactoryMeasurementPointDTO>,
@@ -3621,7 +3654,11 @@ async function readOperatorHomeHourlySnapshots(
   if (ids.length === 0) return emptyRows();
 
   try {
-    const { hasCompleted, snapshots } = await homeHourlySnapshotRepository.read(ids);
+    const { hasCompleted, snapshots } = await readSharedOperatorHomeData(
+      pendingOperatorHomeSnapshotReads,
+      JSON.stringify(ids),
+      () => homeHourlySnapshotRepository.read(ids),
+    );
     // The first sweep fills the database in the background while the existing read still serves Home.
     if (!hasCompleted) return undefined;
 
