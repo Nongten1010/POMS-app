@@ -11,6 +11,10 @@ import {
   enableOperatorHomeHourlySnapshots,
   startPublicMapHourlyCache,
 } from './modules/connection-requests/connection-requests.service';
+import {
+  createHomeLogoThumbnailStore,
+  homeLogoThumbnailUploadPath,
+} from './modules/connection-requests/home-logo-thumbnail';
 import { startHomeHourlySnapshotWorker } from './modules/parameter-values/home-hourly-snapshot.worker';
 import { startMonitoringPointAttachmentCleanupWorker } from './modules/monitoring-point-forms/monitoring-point-attachment-cleanup.worker';
 import { startAlertEmailWorker } from './modules/alert-emails/alert-email-runtime';
@@ -28,7 +32,8 @@ async function bootstrap(): Promise<void> {
   const alertEmailWorker = startAlertEmailWorker();
   const exceedanceSupervisor = startExceedanceSupervisor();
   enableOperatorHomeHourlySnapshots();
-  const app = createApp();
+  const homeLogoThumbnailStore = createHomeLogoThumbnailStore(env.UPLOAD_DIR);
+  const app = createApp(homeLogoThumbnailStore);
   const server = app.listen(env.PORT, () => {
     logger.info(`[boot] POMS backend listening on http://localhost:${env.PORT}${env.API_PREFIX}`);
     logger.info(`[boot] Environment: ${env.NODE_ENV}`);
@@ -39,7 +44,36 @@ async function bootstrap(): Promise<void> {
   const factoryStatusWorker = startFactoryStatusSyncWorker();
   const autoCancelWorker = startConnectionRequestAutoCancelWorker();
   const attachmentCleanupWorker = startMonitoringPointAttachmentCleanupWorker();
-  const stopPublicMapHourlyCache = startPublicMapHourlyCache();
+  const publicBaseUrl = env.PUBLIC_BASE_URL;
+  let logoListKey: string | undefined;
+  let preparingLogos = false;
+  const stopPublicMapHourlyCache = startPublicMapHourlyCache(
+    publicBaseUrl
+      ? (logoUrls) => {
+          const paths = [...logoUrls]
+            .map((url) => homeLogoThumbnailUploadPath(url, publicBaseUrl, env.UPLOAD_PUBLIC_PATH))
+            .filter((path): path is string => path !== null)
+            .sort();
+          const key = paths.join('\n');
+          if (preparingLogos || key === logoListKey) return;
+          preparingLogos = true;
+          void homeLogoThumbnailStore
+            .warm(paths)
+            .then(({ ready, unavailable }) => {
+              logoListKey = key;
+              logger.debug('[home] Prepared logo previews', { ready, unavailable });
+            })
+            .catch((error: unknown) => {
+              logger.warn('[home] Failed to prepare logo previews', {
+                errorType: error instanceof Error ? error.constructor.name : 'UnknownError',
+              });
+            })
+            .finally(() => {
+              preparingLogos = false;
+            });
+        }
+      : undefined,
+  );
   const homeHourlySnapshotWorker = startHomeHourlySnapshotWorker();
 
   const shutdown = async (signal: string): Promise<void> => {

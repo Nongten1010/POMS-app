@@ -14,9 +14,15 @@ jest.mock('../../src/modules/connection-requests/connection-requests.service', (
 }));
 
 import { createApp } from '../../src/app';
+import { env } from '../../src/config/env';
 import { connectionRequestsService } from '../../src/modules/connection-requests/connection-requests.service';
 
 const mockedConnectionRequestsService = jest.mocked(connectionRequestsService);
+const homeHost = 'poms-home.test';
+const localHomeLogo = new URL(
+  `${env.UPLOAD_PUBLIC_PATH}/cems-wpms/document-images/2026/12/2d5220cf-32db-4d70-828b-15412c974aa7.png`,
+  env.PUBLIC_BASE_URL ?? `http://${homeHost}`,
+).href;
 
 describe('operator factory dashboard routes', () => {
   beforeEach(() => {
@@ -104,7 +110,7 @@ describe('operator factory dashboard routes', () => {
           factoryName: 'บริษัท ทดสอบ จำกัด',
           newRegistrationNo: '3-106-33/50สบ',
           oldRegistrationNo: 'รง.4-เก่า-001',
-          factoryLogoUrl: null,
+          factoryLogoUrl: localHomeLogo,
           industryMainOrder: '8802',
           industryMainOrderLabel:
             'ประเภทโรงงานลำดับที่ 88(2): การผลิตพลังงานไฟฟ้าจากพลังงานความร้อน',
@@ -464,6 +470,7 @@ describe('operator factory dashboard routes', () => {
 
     const response = await request(app)
       .get('/api/v1/operator-factory-dashboard?systemType=WPMS')
+      .set('Host', homeHost)
       .set('Authorization', `Bearer ${accessToken()}`);
 
     expect(response.status).toBe(200);
@@ -475,6 +482,7 @@ describe('operator factory dashboard routes', () => {
     expect(response.body.data[0]).toMatchObject({
       id: 1,
       eligibleFactoryId: 17,
+      factoryLogoUrl: `${localHomeLogo}?variant=home-v1`,
       industryMainOrder: '8802',
       industryMainOrderLabel: 'ประเภทโรงงานลำดับที่ 88(2): การผลิตพลังงานไฟฟ้าจากพลังงานความร้อน',
       regionName: 'ภาคตะวันออก',
