@@ -7,7 +7,11 @@ import { closeFactorySourceDatabase } from './config/factory-source-database';
 import { closeParameterSourceDatabase } from './config/parameter-source-database';
 import { closeBoilerSourceDatabase } from './config/boiler-source-database';
 import { startConnectionRequestAutoCancelWorker } from './modules/connection-requests/connection-request-auto-cancel.worker';
-import { startPublicMapHourlyCache } from './modules/connection-requests/connection-requests.service';
+import {
+  enableOperatorHomeHourlySnapshots,
+  startPublicMapHourlyCache,
+} from './modules/connection-requests/connection-requests.service';
+import { startHomeHourlySnapshotWorker } from './modules/parameter-values/home-hourly-snapshot.worker';
 import { startMonitoringPointAttachmentCleanupWorker } from './modules/monitoring-point-forms/monitoring-point-attachment-cleanup.worker';
 import { startAlertEmailWorker } from './modules/alert-emails/alert-email-runtime';
 import { startExceedanceSupervisor } from './modules/alert-exceedances/exceedance-supervisor';
@@ -23,6 +27,7 @@ async function bootstrap(): Promise<void> {
 
   const alertEmailWorker = startAlertEmailWorker();
   const exceedanceSupervisor = startExceedanceSupervisor();
+  enableOperatorHomeHourlySnapshots();
   const app = createApp();
   const server = app.listen(env.PORT, () => {
     logger.info(`[boot] POMS backend listening on http://localhost:${env.PORT}${env.API_PREFIX}`);
@@ -35,6 +40,7 @@ async function bootstrap(): Promise<void> {
   const autoCancelWorker = startConnectionRequestAutoCancelWorker();
   const attachmentCleanupWorker = startMonitoringPointAttachmentCleanupWorker();
   const stopPublicMapHourlyCache = startPublicMapHourlyCache();
+  const homeHourlySnapshotWorker = startHomeHourlySnapshotWorker();
 
   const shutdown = async (signal: string): Promise<void> => {
     logger.info(`[boot] ${signal} received — shutting down gracefully`);
@@ -45,6 +51,7 @@ async function bootstrap(): Promise<void> {
     server.close(async () => {
       await exceedanceSupervisor.stop();
       await alertEmailWorker.stop();
+      await homeHourlySnapshotWorker.stop();
       await closeDatabase();
       await closeFactorySourceDatabase();
       await closeBoilerSourceDatabase();

@@ -17,7 +17,6 @@ import { env } from '../../config/env';
 import { logger } from '../../config/logger';
 import { isCanonicalFactoryProfilesEnabled } from '../factory-profiles/factory-profile-mode';
 import { isFactoryType88 } from '../../shared/utils/factory-type-scope';
-import { isAnnualMonitoringPointCode } from '../../shared/utils/monitoring-point-code';
 import { toCanonicalStatusDateTime } from '../device-connections/device-connection-status-datetime';
 import { deviceConnectionsService } from '../device-connections/device-connections.service';
 import { normalizeDeviceConfigsForForm } from '../device-connections/normalize-device-config-form';
@@ -31,6 +30,13 @@ import {
   evaluateHomeMeasurementRows,
   parameterValuesService,
 } from '../parameter-values/parameter-values.service';
+import { homeHourlySnapshotRepository } from '../parameter-values/home-hourly-snapshot.repository';
+import {
+  formatHomeHourlyCutoff,
+  isHomeHourlyStationId as isSafeStationId,
+  latestCompletedBangkokHourAt,
+  toBangkokDateHour,
+} from '../parameter-values/home-hourly-snapshot-time';
 import type { PermissionScopeDetails } from '../auth/permissions';
 import type { RegionalAccessDTO } from '../auth/regional-access';
 import { resolveAssignedRegions } from '../auth/regional-access';
@@ -58,6 +64,7 @@ import {
   type PublicMapHourlySnapshot,
 } from './public-map-hourly-cache';
 import {
+  HOME_POINT_GENERATION,
   CANCELLABLE_CONNECTION_REQUEST_STATUSES,
   CONNECTION_REQUEST_DOCUMENT_TITLE,
   PREVIOUS_REQUEST_GENERAL_FIELDS,
@@ -177,6 +184,14 @@ const DESIGN_REVIEW_STATUSES: ConnectionRequestStatus[] = [
 ];
 
 let nowProvider = () => new Date();
+let useOperatorHomeHourlySnapshots = false;
+
+export function enableOperatorHomeHourlySnapshots(): () => void {
+  useOperatorHomeHourlySnapshots = true;
+  return () => {
+    useOperatorHomeHourlySnapshots = false;
+  };
+}
 
 const publicMapHourlyCache = createPublicMapHourlyCache({ now: () => nowProvider() });
 const publicMapHourlyAccess = { actorUserId: 0, scope: 'ALL' } as const;
@@ -201,17 +216,7 @@ const CONNECTION_TIMEOUT_AUTO_CANCEL_NOTE =
 
 const FACTORY_LOGO_DOCUMENT_TITLE = 'สัญลักษณ์ของโรงงานหรือโลโก้บริษัท';
 const FACTORY_LOGO_DOCUMENT_INDEX = 3;
-const BANGKOK_TIME_ZONE = 'Asia/Bangkok';
-const bangkokDateHourFormatter = new Intl.DateTimeFormat('en-GB', {
-  timeZone: BANGKOK_TIME_ZONE,
-  calendar: 'gregory',
-  numberingSystem: 'latn',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  hourCycle: 'h23',
-});
+
 
 export interface DirectConnectionActorContext {
   actorUserId: number;
@@ -491,17 +496,18 @@ export const connectionRequestsService = {
     const factoryIdByEligibleFactoryId = buildEligibleFactoryIdMap(eligibleVisibleFactories);
     const factoryLookupKeys = [...factoryIdByLookupKey.keys()];
     const eligibleFactoryIds = [...factoryIdByEligibleFactoryId.keys()];
+    const connectedPointLookup: Parameters<
+      typeof connectionRequestsRepository.listConnectedMeasurementPointsForFactories
+    > = eligibleFactoryIds.length > 0 ? [factoryLookupKeys, eligibleFactoryIds] : [factoryLookupKeys];
+    if (useOperatorHomeHourlySnapshots) {
+      connectedPointLookup[2] = { includeHomeGeneration: true };
+    }
     const [normalizedFactories, connectedPoints, favoriteFactoryIds, factoryMainTypeLabels] =
       await Promise.all([
         normalizeReadFactoryAreas(visibleFactories),
-        eligibleFactoryIds.length > 0
-          ? connectionRequestsRepository.listConnectedMeasurementPointsForFactories(
-              factoryLookupKeys,
-              eligibleFactoryIds,
-            )
-          : connectionRequestsRepository.listConnectedMeasurementPointsForFactories(
-              factoryLookupKeys,
-            ),
+        connectionRequestsRepository.listConnectedMeasurementPointsForFactories(
+          ...connectedPointLookup,
+        ),
         connectionRequestsRepository.listFavoriteFactoryIds(actorUserId),
         listFactoryMainTypeLabelsForDashboard(eligibleVisibleFactories),
       ]);
@@ -512,6 +518,10 @@ export const connectionRequestsService = {
       factoryIdByEligibleFactoryId,
     );
 
+    const pointSources = new Map<
+      OperatorFactoryMeasurementPointDTO,
+      CurrentFactoryMeasurementPointDTO
+    >();
     const data = normalizedFactories
       .filter((factory) =>
         isHomeFactoryVisible(measurementPointsByFactory.get(factory.factoryId) ?? []),
@@ -525,6 +535,9 @@ export const connectionRequestsService = {
           currentMeasurementPoints,
           factoryMainTypeLabels,
         );
+        baseRow.measurementPoints.forEach((point, index) => {
+          pointSources.set(point, currentMeasurementPoints[index]);
+        });
         return {
           ...baseRow,
           isFavorite: factory.isEligible === true && favoriteFactoryIdSet.has(factory.factoryId),
@@ -534,14 +547,26 @@ export const connectionRequestsService = {
       .filter((factory) => matchesOperatorFactoryDashboardQuery(factory, query));
 
     const measurementsStartedAt = performance.now();
+    const access: ParameterValueAccessContext = {
+      actorUserId,
+      scope: factoryViewScope,
+      ...(regionalAccess ? { regionalAccess } : {}),
+    };
+    const cutoff = latestCompletedBangkokHourAt(nowProvider());
+    const preparedRows = useOperatorHomeHourlySnapshots && cutoff
+      ? await readOperatorHomeHourlySnapshots(
+          data.flatMap((factory) => factory.measurementPoints),
+          pointSources,
+          access,
+          cutoff,
+        )
+      : undefined;
     const dataWithLatestHourlyMeasurements = await populateLatestHourlyMeasurements(
       data,
-      {
-        actorUserId,
-        scope: factoryViewScope,
-        ...(regionalAccess ? { regionalAccess } : {}),
-      },
+      access,
       'home',
+      preparedRows,
+      cutoff,
     );
     logger.debug('[operator-factories] Dashboard loaded', {
       factoriesMs: Math.round(factoriesLoadedAt - startedAt),
@@ -3581,6 +3606,64 @@ function toStringOrNull(value: string | number | null | undefined): string | nul
   return String(value);
 }
 
+async function readOperatorHomeHourlySnapshots(
+  points: OperatorFactoryMeasurementPointDTO[],
+  sources: ReadonlyMap<OperatorFactoryMeasurementPointDTO, CurrentFactoryMeasurementPointDTO>,
+  access: ParameterValueAccessContext,
+  cutoff: DateHour,
+): Promise<ReadonlyMap<OperatorFactoryMeasurementPointDTO, PublicMapHourlyRows> | undefined> {
+  const ids = points.flatMap((point) => {
+    const id = sources.get(point)?.connectedPointId;
+    return id === undefined ? [] : [id];
+  });
+  const emptyRows = () =>
+    new Map<OperatorFactoryMeasurementPointDTO, PublicMapHourlyRows>(points.map((point) => [point, []]));
+  if (ids.length === 0) return emptyRows();
+
+  try {
+    const { hasCompleted, snapshots } = await homeHourlySnapshotRepository.read(ids);
+    // The first sweep fills the database in the background while the existing read still serves Home.
+    if (!hasCompleted) return undefined;
+
+    const cut = formatHomeHourlyCutoff(cutoff);
+    const rawRows = new Map<OperatorFactoryMeasurementPointDTO, PublicMapHourlyRows>();
+    const stationIds = new Set<string>();
+    for (const point of points) {
+      const source = sources.get(point);
+      if (!point.stationId || source?.connectedPointId === undefined) continue;
+      const snapshot = snapshots.get(source.connectedPointId);
+      if (
+        snapshot?.stationId === point.stationId &&
+        snapshot.pointGeneration === source[HOME_POINT_GENERATION] &&
+        snapshot.cutoff <= cut &&
+        snapshot.rows.length > 0
+      ) {
+        rawRows.set(point, snapshot.rows);
+        stationIds.add(point.stationId);
+      }
+    }
+
+    if (stationIds.size === 0) return emptyRows();
+
+    const filterRows = await parameterValuesService.prepareStoredHomeHourlyReader(
+      [...stationIds],
+      access,
+      { maxConcurrency: DASHBOARD_HOURLY_CONCURRENCY },
+    );
+    return new Map(
+      points.map((point) => [
+        point,
+        point.stationId ? (filterRows(point.stationId, rawRows.get(point)) ?? []) : [],
+      ]),
+    );
+  } catch (error) {
+    logger.warn('[operator-factories] Failed to read or authorize the hourly snapshot', {
+      errorType: error instanceof Error ? error.constructor.name : 'UnknownError',
+    });
+    return emptyRows();
+  }
+}
+
 async function populateLatestHourlyMeasurements<
   TFactory extends { measurementPoints: OperatorFactoryMeasurementPointDTO[] },
 >(
@@ -3588,9 +3671,9 @@ async function populateLatestHourlyMeasurements<
   access: ParameterValueAccessContext,
   mode: 'overview' | 'home' | 'public-map' = 'overview',
   cachedRows?: ReadonlyMap<OperatorFactoryMeasurementPointDTO, PublicMapHourlyRows>,
+  latestCompletedBangkokHour = latestCompletedBangkokHourAt(nowProvider()),
 ): Promise<TFactory[]> {
   const homeDashboard = mode !== 'overview';
-  const latestCompletedBangkokHour = latestCompletedBangkokHourAt(nowProvider());
   let readLatestHourly = (stationId: string) =>
     parameterValuesService.latestHourly(
       stationId,
@@ -3685,22 +3768,6 @@ async function readDashboardHourlyStations(
 interface DateHour {
   date: string;
   hour: number;
-}
-
-function latestCompletedBangkokHourAt(now: Date): DateHour | null {
-  return toBangkokDateHour(new Date(now.getTime() - 60 * 60 * 1000));
-}
-
-function toBangkokDateHour(date: Date): DateHour | null {
-  const parts = bangkokDateHourFormatter.formatToParts(date);
-  const valueByType = new Map(parts.map((part) => [part.type, part.value]));
-  const year = valueByType.get('year');
-  const month = valueByType.get('month');
-  const day = valueByType.get('day');
-  const hour = Number(valueByType.get('hour'));
-  if (!year || !month || !day || !Number.isInteger(hour) || hour < 0 || hour > 23) return null;
-
-  return { date: `${year}-${month}-${day}`, hour };
 }
 
 function hasMeasurementsForHour(
@@ -3988,10 +4055,6 @@ function toParameterColumnPrefix(parameter: string): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '');
-}
-
-function isSafeStationId(stationId: string): boolean {
-  return /^[A-Za-z][A-Za-z0-9_]*$/.test(stationId) || isAnnualMonitoringPointCode(stationId);
 }
 
 function countMeasurementPointsBySystem(

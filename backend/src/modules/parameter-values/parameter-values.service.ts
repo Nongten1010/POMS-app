@@ -189,17 +189,10 @@ export const parameterValuesService = {
         access,
         ...concurrency,
       );
-    const tableNameFor = (stationId: string) =>
-      parameterValuesRepository.tableName(stationId, '60m');
-    const accessibleIds = [...parametersByStation.keys()];
-    const formats = await parameterValuesRepository.homeHourlyTableFormats(
-      accessibleIds.map(tableNameFor),
-      ...concurrency,
-    );
-    const nativeRows = await parameterValuesRepository.latestRowsForNativeHomeHours(
-      accessibleIds.filter((stationId) => formats.get(tableNameFor(stationId)) === 'native'),
+    const readRaw = await prepareRawHomeHourlyReader(
+      [...parametersByStation.keys()],
       cutoff,
-      ...concurrency,
+      options,
     );
     const reads = new Map<string, Promise<LatestHourlyParameterValuesResultDTO>>();
 
@@ -209,21 +202,14 @@ export const parameterValuesService = {
         throw new ForbiddenError(`Station ${stationId} is not available for this user`);
       }
 
-      const tableName = tableNameFor(stationId);
-      const format = formats.get(tableName);
-      if (!format) {
+      const result = await readRaw(stationId);
+      if (!result) {
+        const tableName = parameterValuesRepository.tableName(stationId, '60m');
         throw new NotFoundError(
           `Parameter value table ${env.PARAMETER_DB_SCHEMA}.${tableName} not found`,
         );
       }
 
-      const query = { stationId, interval: '60m' } as const;
-      const result = await latestAvailableHomeHour(
-        query,
-        cutoff,
-        format === 'native',
-        nativeRows.get(stationId),
-      );
       return latestHourlyResult(stationId, parameters, result, true);
     }
 
@@ -234,6 +220,30 @@ export const parameterValuesService = {
       const read = readStation(stationId);
       reads.set(stationId, read);
       return read;
+    };
+  },
+
+  prepareRawHomeHourlyReader,
+
+  async prepareStoredHomeHourlyReader(
+    stationIds: string[],
+    access: ParameterValueAccessContext,
+    options?: { maxConcurrency: number },
+  ): Promise<
+    (stationId: string, rows: Record<string, unknown>[] | undefined) => Record<string, unknown>[]
+  > {
+    const concurrency: [number?] = options ? [options.maxConcurrency] : [];
+    const parametersByStation =
+      await parameterValuesRepository.listAccessibleStationParametersForHome(
+        stationIds,
+        access,
+        ...concurrency,
+      );
+
+    return (stationId, rows) => {
+      const parameters = parametersByStation.get(stationId);
+      if (!parameters || !rows) return [];
+      return filterRowsByRegisteredParameters(rows, parameters, true).rows;
     };
   },
 
@@ -568,6 +578,52 @@ export const parameterValuesService = {
 interface HomeHourlyRows {
   tableName: string;
   rows: Record<string, unknown>[];
+}
+
+async function prepareRawHomeHourlyReader(
+  stationIds: string[],
+  cutoff: HourlyMeasurementCutoff,
+  options?: { maxConcurrency: number },
+): Promise<(stationId: string) => Promise<HomeHourlyRows | undefined>> {
+  const concurrency: [number?] = options ? [options.maxConcurrency] : [];
+  const tableNames = new Map(
+    stationIds.map((stationId) => [
+      stationId,
+      parameterValuesRepository.tableName(stationId, '60m'),
+    ]),
+  );
+  const formats = await parameterValuesRepository.homeHourlyTableFormats(
+    [...tableNames.values()],
+    ...concurrency,
+  );
+  const nativeStationIds = [...tableNames]
+    .filter(([, tableName]) => formats.get(tableName) === 'native')
+    .map(([stationId]) => stationId);
+  const nativeRows = await parameterValuesRepository.latestRowsForNativeHomeHours(
+    nativeStationIds,
+    cutoff,
+    ...concurrency,
+  );
+  const pendingReads = new Map<string, Promise<HomeHourlyRows>>();
+
+  return async (stationId) => {
+    const tableName = tableNames.get(stationId);
+    if (tableName === undefined) throw new Error('Station was not included in hourly preparation');
+    const format = formats.get(tableName);
+    if (format === undefined) return undefined;
+
+    const existing = pendingReads.get(stationId);
+    if (existing) return existing;
+
+    const read = latestAvailableHomeHour(
+      { stationId, interval: '60m' },
+      cutoff,
+      format === 'native',
+      nativeRows.get(stationId),
+    );
+    pendingReads.set(stationId, read);
+    return read;
+  };
 }
 
 function latestHourlyResult(
