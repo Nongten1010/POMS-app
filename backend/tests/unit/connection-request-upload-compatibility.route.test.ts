@@ -3,9 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import request from 'supertest';
-import { beforeAll, describe, expect, it } from '@jest/globals';
+import { beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { createApp } from '../../src/app';
 import { env } from '../../src/config/env';
+import { logger } from '../../src/config/logger';
+import { CONNECTION_REQUEST_DOCUMENT_TITLE } from '../../src/modules/connection-requests/connection-requests.types';
+import type { HomeLogoThumbnailStore } from '../../src/modules/connection-requests/home-logo-thumbnail';
 import { signTestAccessToken } from '../helpers/live-authorization-fixture';
 import { pdfFixture } from '../helpers/pdf-fixture';
 import { jpegUploadFixture, pngUploadFixture } from '../helpers/raster-upload-fixture';
@@ -57,6 +60,123 @@ describe('connection request upload compatibility with ordinary document content
       scopes: { 'cems_wpms_requests:edit': 'OWN_FACTORY' },
     });
   }
+
+  describe.each([
+    '/api/v1/cems-wpms-requests/document-images',
+    '/api/v1/poms-factories/document-images',
+  ])('%s factory logo previews', (route) => {
+    function logoUploadToken(): string {
+      return signTestAccessToken({
+        sub: '42',
+        userType: 'operator',
+        roles: ['operator'],
+        scopes: {
+          'cems_wpms_requests:edit': 'OWN_FACTORY',
+          'factories:edit': 'OWN_FACTORY',
+        },
+      });
+    }
+
+    it('returns the original before the preview finishes and warms the same store as downloads', async () => {
+      await withUploadDirectory(async (uploadDir) => {
+        const lookup = jest.fn<HomeLogoThumbnailStore['lookup']>(async () => null);
+        const warm = jest.fn<HomeLogoThumbnailStore['warm']>(() => new Promise(() => {}));
+        const app = createApp({ lookup, warm });
+        const contents = pngUploadFixture();
+        const title = CONNECTION_REQUEST_DOCUMENT_TITLE.FACTORY_LOGO;
+        const response = await request(app)
+          .post(route)
+          .set('Authorization', `Bearer ${logoUploadToken()}`)
+          .field('title', title)
+          .attach('file', contents, { filename: 'logo.png', contentType: 'image/png' })
+          .expect(201);
+
+        const { data } = response.body;
+        expect(data).toEqual({
+          title,
+          description: null,
+          link: null,
+          fileName: 'logo.png',
+          fileUrl: expect.any(String),
+          fileType: 'image/png',
+          fileSize: contents.length,
+        });
+        const fullUrl = new URL(data.fileUrl);
+        const relativePath = fullUrl.pathname.slice(env.UPLOAD_PUBLIC_PATH.length);
+
+        expect(fullUrl.search).toBe('');
+        expect(warm).toHaveBeenCalledTimes(1);
+        expect(warm).toHaveBeenCalledWith([relativePath]);
+        await expect(readFile(path.join(uploadDir, relativePath.slice(1)))).resolves.toEqual(
+          contents,
+        );
+
+        await request(app).get(`${fullUrl.pathname}?variant=home-v1`).expect(200);
+        expect(lookup).toHaveBeenCalledWith(relativePath);
+      });
+    });
+
+    it('leaves other images and non-raster documents out of the preview queue', async () => {
+      await withUploadDirectory(async () => {
+        const warm = jest.fn<HomeLogoThumbnailStore['warm']>(async () => ({
+          ready: 0,
+          unavailable: 0,
+        }));
+        const app = createApp({ lookup: async () => null, warm });
+        const token = logoUploadToken();
+
+        await request(app)
+          .post(route)
+          .set('Authorization', `Bearer ${token}`)
+          .field('title', CONNECTION_REQUEST_DOCUMENT_TITLE.FACTORY_FRONT_PHOTO)
+          .attach('file', jpegUploadFixture(), { filename: 'front.jpg', contentType: 'image/jpeg' })
+          .expect(201);
+        await request(app)
+          .post(route)
+          .set('Authorization', `Bearer ${token}`)
+          .field('title', CONNECTION_REQUEST_DOCUMENT_TITLE.FACTORY_LOGO)
+          .attach('file', pdfBuffer, { filename: 'logo.pdf', contentType: 'application/pdf' })
+          .expect(201);
+
+        expect(warm).not.toHaveBeenCalled();
+      });
+    });
+
+    it.each(['rejection', 'synchronous error'] as const)(
+      'preserves the upload when the preview scheduler reports a %s',
+      async (failure) => {
+        await withUploadDirectory(async () => {
+          const warm = jest.fn<HomeLogoThumbnailStore['warm']>(() => {
+            const error = new Error('fixture failure');
+            if (failure === 'synchronous error') throw error;
+            return Promise.reject(error);
+          });
+          const app = createApp({ lookup: async () => null, warm });
+          const warn = jest.spyOn(logger, 'warn').mockReturnValue(logger);
+
+          try {
+            const response = await request(app)
+              .post(route)
+              .set('Authorization', `Bearer ${logoUploadToken()}`)
+              .field('title', CONNECTION_REQUEST_DOCUMENT_TITLE.FACTORY_LOGO)
+              .attach('file', pngUploadFixture(), {
+                filename: 'logo.png',
+                contentType: 'image/png',
+              })
+              .expect(201);
+            expect(response.body.success).toBe(true);
+            expect(warm).toHaveBeenCalledTimes(1);
+            expect(warn.mock.calls).toContainEqual([
+              '[home] Failed to prepare uploaded logo preview',
+              { errorType: 'Error' },
+            ]);
+          } finally {
+            warn.mockRestore();
+          }
+        });
+      },
+    );
+  });
 
   it.each([
     ['photo.png', jpegUploadFixture(), 'image/jpeg', '.jpg'],

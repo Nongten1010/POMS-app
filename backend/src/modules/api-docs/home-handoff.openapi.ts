@@ -310,6 +310,11 @@ export function buildHomeFactorySchemas(existing: Record<string, Schema>): Recor
     ...baseFactory,
     properties: {
       ...factoryProperties,
+      factoryLogoUrl: {
+        ...factoryProperties.factoryLogoUrl,
+        description:
+          'URL รูปสำหรับหมุดและการ์ดหน้า Home โดยรูปที่อัปโหลดใน POMS และรองรับการแปลงจะใช้รูปย่อ',
+      },
       industrialAreaType: {
         ...factoryProperties.industrialAreaType,
         description:

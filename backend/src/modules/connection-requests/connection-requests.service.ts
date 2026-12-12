@@ -211,12 +211,17 @@ const DASHBOARD_HOURLY_CONCURRENCY = Math.min(8, env.DB_POOL_MAX);
 const PUBLIC_MAP_HOURLY_CONCURRENCY = 2;
 const PUBLIC_MAP_HOURLY_REQUEST_WAIT_MS = 15_000;
 
-export function startPublicMapHourlyCache(): () => void {
-  return publicMapHourlyCache.start(buildPublicMapHourlySnapshot, (error) => {
-    logger.warn('[public-map] Failed to refresh hourly measurements', {
-      errorType: error instanceof Error ? error.constructor.name : 'UnknownError',
-    });
-  });
+export function startPublicMapHourlyCache(
+  prepareLogos?: (logoUrls: ReadonlySet<string>) => void,
+): () => void {
+  return publicMapHourlyCache.start(
+    (startedAt) => buildPublicMapHourlySnapshot(startedAt, prepareLogos),
+    (error) => {
+      logger.warn('[public-map] Failed to refresh hourly measurements', {
+        errorType: error instanceof Error ? error.constructor.name : 'UnknownError',
+      });
+    },
+  );
 }
 
 export async function waitForPublicMapHourlyCache(): Promise<boolean> {
@@ -2948,7 +2953,8 @@ function toOperatorFactoryMeasurementPoint(
 
 function getFactoryLogoUrl(points: CurrentFactoryMeasurementPointDTO[]): string | null {
   for (const point of points) {
-    if (point.factoryLogo?.fileUrl) return point.factoryLogo.fileUrl;
+    const fileUrl = point.factoryLogo?.fileUrl;
+    if (typeof fileUrl === 'string' && fileUrl) return fileUrl;
   }
 
   const cemsPoints = points.filter((point) => point.systemType === 'CEMS');
@@ -2956,14 +2962,18 @@ function getFactoryLogoUrl(points: CurrentFactoryMeasurementPointDTO[]): string 
   for (const point of cemsPoints) {
     const documentsAndImages = point.documentsAndImages ?? [];
     const logoDocument = documentsAndImages.find(
-      (document) => document.title.trim() === FACTORY_LOGO_DOCUMENT_TITLE && document.fileUrl,
+      (document) =>
+        typeof document?.title === 'string' &&
+        document.title.trim() === FACTORY_LOGO_DOCUMENT_TITLE &&
+        typeof document.fileUrl === 'string' &&
+        document.fileUrl,
     );
     if (logoDocument?.fileUrl) return logoDocument.fileUrl;
   }
 
   for (const point of cemsPoints) {
-    const fallbackDocument = point.documentsAndImages?.[FACTORY_LOGO_DOCUMENT_INDEX];
-    if (fallbackDocument?.fileUrl) return fallbackDocument.fileUrl;
+    const fileUrl = point.documentsAndImages?.[FACTORY_LOGO_DOCUMENT_INDEX]?.fileUrl;
+    if (typeof fileUrl === 'string' && fileUrl) return fileUrl;
   }
 
   return null;
@@ -3369,17 +3379,26 @@ function publicMapHourlyPointKey(point: CurrentFactoryMeasurementPointDTO): stri
   return JSON.stringify([connectedPointId, stationId, [...point.parameters].sort()]);
 }
 
-async function buildPublicMapHourlySnapshot(startedAt: Date): Promise<PublicMapHourlySnapshot> {
+async function buildPublicMapHourlySnapshot(
+  startedAt: Date,
+  prepareLogos?: (logoUrls: ReadonlySet<string>) => void,
+): Promise<PublicMapHourlySnapshot> {
   const cutoff = latestCompletedBangkokHourAt(startedAt);
   if (!cutoff) throw new Error('Could not determine latest completed Bangkok hour');
   const eligibleFactories = await listPublicMapFactories();
   const pointsByFactory = await listPublicMapPointGroups(eligibleFactories);
   const keysByStation = new Map<string, string[]>();
+  const logoUrls = new Set<string>();
   for (const factory of eligibleFactories) {
     const points = pointsByFactory.get(factory.factoryId) ?? [];
     if (factory.isEligible !== true || !isHomeFactoryVisible(points)) continue;
 
-    for (const point of homeMeasurementPoints(points)) {
+    const visiblePoints = homeMeasurementPoints(points);
+    if (prepareLogos) {
+      const logo = getFactoryLogoUrl(visiblePoints);
+      if (logo) logoUrls.add(logo);
+    }
+    for (const point of visiblePoints) {
       const key = publicMapHourlyPointKey(point);
       if (!key || !point.stationId) continue;
       const keys = keysByStation.get(point.stationId) ?? [];
@@ -3387,6 +3406,7 @@ async function buildPublicMapHourlySnapshot(startedAt: Date): Promise<PublicMapH
       keysByStation.set(point.stationId, keys);
     }
   }
+  prepareLogos?.(logoUrls);
   const snapshot = new Map<string, PublicMapHourlyRows>();
   if (keysByStation.size === 0) return snapshot;
 

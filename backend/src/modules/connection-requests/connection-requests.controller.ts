@@ -5,8 +5,10 @@ import { env } from '../../config/env';
 import { getScopeDetails } from '../../shared/middlewares/authorize';
 import { createDeviceConnectionConfigRequestSchema } from '../device-connections/device-connections.validator';
 import type { RegionalAccessDTO } from '../auth/regional-access';
+import { sendDocumentImageCreated } from './connection-request-document-image.response';
 import { createConnectionRequestDocumentImageService } from './connection-request-document-image.service';
 import { connectionRequestsService } from './connection-requests.service';
+import { homeLogoThumbnailUrl } from './home-logo-thumbnail';
 import { canOmitParameterRequestSections } from './parameter-request-policy';
 import {
   calendarStatusDetailsQuerySchema,
@@ -127,7 +129,11 @@ export const connectionRequestsController = {
         { ...query, connectedOnly: true },
         ...getRegionalAccessArg(req),
       );
-      res.status(StatusCodes.OK).json({ success: true, ...result });
+      res.status(StatusCodes.OK).json({
+        success: true,
+        ...result,
+        data: withHomeLogoThumbnails(req, result.data),
+      });
     } catch (err) {
       next(err);
     }
@@ -152,7 +158,11 @@ export const connectionRequestsController = {
     try {
       const query = listPublicFactoryMapPointsQuerySchema.parse(req.query);
       const result = await connectionRequestsService.listPublicFactoryMapPoints(query);
-      res.status(StatusCodes.OK).json({ success: true, ...result });
+      res.status(StatusCodes.OK).json({
+        success: true,
+        ...result,
+        data: withHomeLogoThumbnails(req, result.data),
+      });
     } catch (err) {
       next(err);
     }
@@ -431,9 +441,7 @@ export const connectionRequestsController = {
             }
           : null,
       });
-      const { storageKey: _storageKey, ...data } = documentImage;
-
-      res.status(StatusCodes.CREATED).json({ success: true, data });
+      sendDocumentImageCreated(res, documentImage);
     } catch (err) {
       next(err);
     }
@@ -793,4 +801,15 @@ function getSingleBodyValue(value: unknown): string | null {
 function getPublicBaseUrl(req: Request): string {
   if (env.PUBLIC_BASE_URL) return env.PUBLIC_BASE_URL;
   return `${req.protocol}://${req.get('host')}`;
+}
+
+function withHomeLogoThumbnails<T extends { factoryLogoUrl: string | null }>(
+  req: Request,
+  rows: T[],
+): T[] {
+  const publicBaseUrl = getPublicBaseUrl(req);
+  return rows.map((row) => ({
+    ...row,
+    factoryLogoUrl: homeLogoThumbnailUrl(row.factoryLogoUrl, publicBaseUrl, env.UPLOAD_PUBLIC_PATH),
+  }));
 }
