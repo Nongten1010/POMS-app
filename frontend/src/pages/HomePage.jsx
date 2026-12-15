@@ -1797,7 +1797,14 @@ function getMeasurementValueAbbreviation(value) {
   return matchedKey ? measurementValueAbbreviationOptions[matchedKey] : text
 }
 
-function formatMeasurementValue(value) {
+function isNegativeMeasurement(value) {
+  const number = toFiniteNumber(typeof value === 'string' ? value.replaceAll(',', '') : value)
+  return number !== null && number < 0
+}
+
+function formatMeasurementValue(value, rawValue) {
+  if (isNegativeMeasurement(rawValue) || isNegativeMeasurement(value)) return 'ERR'
+
   if (value === null || value === undefined || value === '') {
     return '-'
   }
@@ -1919,7 +1926,9 @@ function getLatestMeasurementTable(factory, systemType) {
 
           if (latestValue && typeof latestValue === 'object') {
             return {
-              displayValue: latestValue.displayValue ?? formatMeasurementValue(latestValue.value),
+              displayValue: isNegativeMeasurement(latestValue.value) || isNegativeMeasurement(latestValue.displayValue)
+                ? 'ERR'
+                : latestValue.displayValue ?? formatMeasurementValue(latestValue.value),
               color: latestMeasurementStatusColors[latestValue.status] ?? statisticStatusColors.unavailable,
             }
           }
@@ -3307,7 +3316,7 @@ function FactoryStatisticPanel({
                       color: statisticStatusColors[row.statuses[parameter]] ?? statisticStatusColors.unavailable,
                     }}
                   >
-                    {formatMeasurementValue(row.values[parameter])}
+                    {formatMeasurementValue(row.values[parameter], row.chartValues?.[parameter])}
                   </TableCell>
                 ))}
               </TableRow>
