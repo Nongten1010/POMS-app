@@ -18,8 +18,13 @@ export async function parameterCleanupSourceFixture(source: Knex) {
   )`);
   const run = jest.mocked(source.client.runner).getMockImplementation();
   if (!run) throw new Error('Measurement SQL fixture runner is unavailable');
-  const state = { denyUpdate: false, denyMetadata: false, loseCommitReply: false, failUpdateAt: 0 };
-  let updates = 0;
+  const state = {
+    denyUpdate: false,
+    denyMetadata: false,
+    loseCommitReply: false,
+    failUpdateAt: 0,
+    updateAttempts: 0,
+  };
   jest.mocked(source.client.runner).mockImplementation((builder: unknown) => {
     const query = (builder as Knex.QueryBuilder).toSQL();
     if (query.sql.includes('sp_getapplock')) return { run: async () => [] } as never;
@@ -31,9 +36,12 @@ export async function parameterCleanupSourceFixture(source: Knex) {
     let bindings = [...query.bindings];
     if (sql.startsWith('EXEC sys.sp_executesql')) {
       sql = String(bindings.shift());
-      if (sql.includes('@unit')) sql = sql.replace(/@unit\b/g, '?');
+      sql = sql.replace(/@(?:unit|stationId)\b/g, '?');
     }
-    if (/^UPDATE /i.test(sql) && (state.denyUpdate || ++updates === state.failUpdateAt))
+    if (
+      /^UPDATE /i.test(sql) &&
+      (++state.updateAttempts === state.failUpdateAt || state.denyUpdate)
+    )
       return {
         run: async () => {
           throw new Error('Synthetic measurement update denied');
@@ -41,6 +49,8 @@ export async function parameterCleanupSourceFixture(source: Knex) {
       } as never;
     sql = sql
       .replace(/COUNT_BIG\(/g, 'COUNT(')
+      .replace(/DATALENGTH\(/g, 'OCTET_LENGTH(')
+      .replace(/ COLLATE Latin1_General_100_BIN2/g, ' COLLATE BINARY')
       .replace(/\s+WITH\s*\(TABLOCKX,\s*HOLDLOCK\)/gi, '')
       .replace(/\bN'/g, "'");
     return run(source.raw(sql, bindings));

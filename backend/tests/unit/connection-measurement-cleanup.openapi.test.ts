@@ -24,6 +24,8 @@ describe('new point cleanup runtime API contract', () => {
     expect(description).toContain('ADD_MEASUREMENT_POINT');
     expect(description).toContain('การล้างทั้งตารางนี้ไม่ใช้กับ ADD_PARAMETER');
     expect(description).toContain('_data_1day');
+    expect(description).toContain('ก่อนลบแถวแรก ตรวจ station_id ทุกแถว');
+    expect(description).toContain('หยุดทั้งคำขอโดยไม่ลบข้อมูลหรือบันทึกผลการล้าง');
     expect(description).toContain('ไม่ใช้ verifiedAt');
     const response = object(object(operation.responses)['503']);
     const media = object(object(response.content)['application/json']);

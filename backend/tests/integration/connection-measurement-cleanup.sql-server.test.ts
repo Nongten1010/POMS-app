@@ -115,9 +115,14 @@ sqlDescribe('measurement cleanup on an isolated SQL Server', () => {
     for (const station of ['จุด.01?]', 'P2001', 'unrelated']) {
       for (const interval of CONNECTION_CLEANUP_INTERVALS) {
         const table = `${station}_data_${interval}`;
-        await statement(`CREATE TABLE ${qualified(table)} (sample nvarchar(40) NULL)`);
+        await statement(
+          `CREATE TABLE ${qualified(table)} (station_id nvarchar(64), sample nvarchar(40) NULL)`,
+        );
         createdTables.push(table);
-        await statement(`INSERT INTO ${qualified(table)} VALUES (N'test-before-cutoff')`);
+        await database.raw("EXEC sys.sp_executesql ?, N'@stationId nvarchar(64)', ?", [
+          `INSERT INTO ${qualified(table)} VALUES (@stationId, N'test-before-cutoff')`,
+          station,
+        ]);
       }
     }
     for (const station of ['S9901', 'S9902', 'S9903', 'S9904', 'S9905', 'S9906', 'S9907']) {
@@ -187,6 +192,199 @@ sqlDescribe('measurement cleanup on an isolated SQL Server', () => {
       .where('station_id', 'schema-check')
       .select('parameter_label', 'table_results_json');
     expect(rows).toEqual([{ parameter_label: 'CO2 (ppm)', table_results_json: '[]' }]);
+  });
+
+  describe('O2 (%) and station ownership', () => {
+    const existing = ['Flow Rate (m3/hr)', 'NOx (ppm)', 'Temp. (C°)', 'Particulate (mg/m3)'];
+    const request = (requestId: number, ...stations: string[]) => ({
+      requestId,
+      actorUserId: 42,
+      points: stations.map((stationId) => ({
+        stationId,
+        requestedParameters: ['O2 (%)'],
+        connectedParametersJson: JSON.stringify(existing),
+      })),
+    });
+    const receipts = (requestId: number) =>
+      database
+        .withSchema(schema)
+        .table(PARAMETER_CLEANUP_RECEIPTS_TABLE)
+        .where('request_id', requestId)
+        .orderBy('station_id')
+        .select('station_id', 'parameter_label', 'table_results_json');
+    const read = (table: string) =>
+      database.withSchema(schema).table(table).orderBy('sample').select('*');
+    const createTable = async (station: string, interval: string, withLegacy = true) => {
+      const table = `${station}_data_${interval}`;
+      await statement(`CREATE TABLE ${qualified(table)} (
+        sample int PRIMARY KEY, station_id nvarchar(64) NULL,
+        flow_value int, nox_value int, temp_value int, particulate_value int,
+        o2_value nvarchar(20) NULL, o2_units nvarchar(20) NULL, o2_status nvarchar(20) NULL
+      )`);
+      createdTables.push(table);
+      const base = {
+        station_id: station,
+        flow_value: 320,
+        nox_value: 42,
+        temp_value: 110,
+        particulate_value: 15,
+      };
+      const legacy = [
+        { ...base, sample: 1, o2_value: '', o2_units: '', o2_status: '' },
+        { ...base, sample: 2, o2_value: null, o2_units: null, o2_status: '' },
+      ];
+      const current = { ...base, sample: 3, o2_value: '8.1', o2_units: '%', o2_status: 'Normal' };
+      await database
+        .withSchema(schema)
+        .table(table)
+        .insert(withLegacy ? [...legacy, current] : [current]);
+      return table;
+    };
+    const failed = { statusCode: 503, code: 'MEASUREMENT_CLEANUP_FAILED' };
+
+    it('clears only O2 in five intervals, preserves legacy rows and skips the absent test table', async () => {
+      const input = request(2001, 'S9801');
+      const tables = [];
+      for (const interval of CONNECTION_CLEANUP_INTERVALS) {
+        if (interval === 'test') continue;
+        const table = await createTable('S9801', interval);
+        await database
+          .withSchema(schema)
+          .table(table)
+          .where('sample', 3)
+          .update({ station_id: ' s9801 ' });
+        tables.push({ table, before: await read(table) });
+      }
+      await clearAddedParameterMeasurements(input, database);
+      for (const { table, before } of tables) {
+        expect(await read(table)).toEqual([
+          before[0],
+          before[1],
+          { ...before[2], o2_value: null, o2_status: null },
+        ]);
+      }
+      const saved = await receipts(input.requestId);
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatchObject({ station_id: 'S9801', parameter_label: 'O2 (%)' });
+      expect(JSON.parse(saved[0].table_results_json)).toEqual(
+        CONNECTION_CLEANUP_INTERVALS.map((interval) => ({
+          tableName: `S9801_data_${interval}`,
+          skippedMissing: interval === 'test',
+        })),
+      );
+      await database
+        .withSchema(schema)
+        .table('S9801_data_real')
+        .where('sample', 3)
+        .update({ o2_value: '9.2', o2_status: 'Normal' });
+      await clearAddedParameterMeasurements(input, database);
+      expect((await read('S9801_data_real'))[2]).toMatchObject({
+        o2_value: '9.2',
+        o2_status: 'Normal',
+      });
+    }, 30000);
+
+    it.each([
+      {
+        id: 2002,
+        label: 'zero without a unit',
+        patch: { o2_value: '0', o2_units: '', o2_status: '' },
+      },
+      {
+        id: 2003,
+        label: 'status without a unit',
+        patch: { o2_value: null, o2_units: null, o2_status: 'Normal' },
+      },
+      { id: 2004, label: 'NULL station_id', patch: { station_id: null } },
+      { id: 2005, label: 'blank station_id', patch: { station_id: '   ' } },
+      { id: 2006, label: 'foreign station_id on an empty row', patch: { station_id: 'S9999' } },
+    ])('preserves every row and writes no receipt for $label', async ({ id, patch }) => {
+      const station = `S${id}`;
+      const table = await createTable(station, 'real');
+      await database.withSchema(schema).table(table).where('sample', 1).update(patch);
+      const before = await read(table);
+      await expect(
+        clearAddedParameterMeasurements(request(id, station), database),
+      ).rejects.toMatchObject(failed);
+      expect(await read(table)).toEqual(before);
+      expect(await receipts(id)).toEqual([]);
+    });
+
+    it.each([false, true])(
+      'protects O2 for both station IDs in a mixed real table (legacy rows: %s)',
+      async (withLegacy) => {
+        const id = withLegacy ? 2010 : 2009;
+        const station = `S${id}`;
+        const table = await createTable(station, 'real', withLegacy);
+        await database.withSchema(schema).table(table).insert({
+          sample: 4,
+          station_id: 'S9999',
+          o2_value: '6.5',
+          o2_units: '%',
+          o2_status: 'Normal',
+        });
+        const before = await read(table);
+        await expect(
+          clearAddedParameterMeasurements(request(id, station), database),
+        ).rejects.toMatchObject(failed);
+        expect(await read(table)).toEqual(before);
+        expect(await receipts(id)).toEqual([]);
+      },
+    );
+
+    it('rejects a table without station_id before clearing its O2 values', async () => {
+      const table = 'S9807_data_real';
+      await statement(`CREATE TABLE ${qualified(table)}
+        (o2_value nvarchar(20) NULL, o2_units nvarchar(20) NULL, o2_status nvarchar(20) NULL)`);
+      createdTables.push(table);
+      const row = { o2_value: '8.1', o2_units: '%', o2_status: 'Normal' };
+      await database.withSchema(schema).table(table).insert(row);
+      await expect(
+        clearAddedParameterMeasurements(request(2007, 'S9807'), database),
+      ).rejects.toMatchObject(failed);
+      expect(await database.withSchema(schema).table(table).select('*')).toEqual([row]);
+      expect(await receipts(2007)).toEqual([]);
+    });
+
+    it('blocks both points for mixed station_id in the last table and succeeds after correction', async () => {
+      const input = request(2008, 'S9808', 'S9809');
+      const first = await createTable('S9808', 'real');
+      const last = await createTable('S9809', 'test');
+      // A point in the same request must still never occur in the other point's table.
+      await database.withSchema(schema).table(last).insert({
+        sample: 4,
+        station_id: 'S9808',
+        o2_value: '6.5',
+        o2_units: '%',
+        o2_status: 'Normal',
+      });
+      const before = [await read(first), await read(last)];
+      await expect(clearAddedParameterMeasurements(input, database)).rejects.toMatchObject(failed);
+      expect([await read(first), await read(last)]).toEqual(before);
+      expect(await receipts(input.requestId)).toEqual([]);
+
+      await database
+        .withSchema(schema)
+        .table(last)
+        .where('sample', 4)
+        .update({ station_id: 'S9809' });
+      await clearAddedParameterMeasurements(input, database);
+      expect((await receipts(input.requestId)).map((row) => row.station_id)).toEqual([
+        'S9808',
+        'S9809',
+      ]);
+      expect(await read(first)).toEqual([
+        before[0][0],
+        before[0][1],
+        { ...before[0][2], o2_value: null, o2_status: null },
+      ]);
+      expect(await read(last)).toEqual([
+        before[1][0],
+        before[1][1],
+        { ...before[1][2], o2_value: null, o2_status: null },
+        { ...before[1][3], station_id: 'S9809', o2_value: null, o2_status: null },
+      ]);
+    }, 30000);
   });
 
   it('clears every matching ppm family in all six intervals while preserving percent and other parameters', async () => {
@@ -415,6 +613,149 @@ sqlDescribe('measurement cleanup on an isolated SQL Server', () => {
     ).toEqual([]);
   });
 
+  it.each(['NEW_CONNECTION', 'ADD_MEASUREMENT_POINT'] as const)(
+    'stops %s before deleting either point when the final table contains another station',
+    async (requestType) => {
+      const first = requestType === 'NEW_CONNECTION' ? 'S9701' : 'S9703';
+      const last = requestType === 'NEW_CONNECTION' ? 'S9702' : 'S9704';
+      const tables = [first + '_data_real', last + '_data_test'];
+      for (const table of tables) {
+        await statement(`CREATE TABLE ${qualified(table)} (station_id nvarchar(64), sample int)`);
+        createdTables.push(table);
+      }
+      await database.withSchema(schema).table(tables[0]).insert({ station_id: first, sample: 1 });
+      await database
+        .withSchema(schema)
+        .table(tables[1])
+        .insert([
+          { station_id: last, sample: 2 },
+          { station_id: first, sample: 3 },
+        ]);
+      const request = {
+        ...input(first),
+        requestType,
+        measurementPoints: [{ pointCode: first }, { pointCode: last }],
+      };
+      const rows = () =>
+        Promise.all(
+          tables.map((table) =>
+            database.withSchema(schema).table(table).orderBy('sample').select('*'),
+          ),
+        );
+      const receipts = () =>
+        database
+          .withSchema(schema)
+          .table(MEASUREMENT_CLEANUP_RECEIPTS_TABLE)
+          .whereIn('station_id', [first, last])
+          .orderBy('station_id')
+          .select('station_id', 'table_results_json');
+      const before = await rows();
+      await expect(
+        clearNewConnectionMeasurements(primary, request, database),
+      ).rejects.toMatchObject({
+        statusCode: 503,
+        code: 'MEASUREMENT_CLEANUP_FAILED',
+      });
+      expect(await rows()).toEqual(before);
+      expect(await receipts()).toEqual([]);
+      await database
+        .withSchema(schema)
+        .table(tables[1])
+        .where('sample', 3)
+        .update({ station_id: ' ' + last.toLowerCase() + ' ' });
+      await clearNewConnectionMeasurements(primary, request, database);
+      expect(await rows()).toEqual([[], []]);
+      const saved = await receipts();
+      expect(saved.map((row) => row.station_id)).toEqual([first, last]);
+      expect(JSON.parse(saved[1].table_results_json)).toContainEqual({
+        tableName: tables[1],
+        rowCount: 2,
+        skippedMissing: false,
+      });
+    },
+    30000,
+  );
+
+  it.each([
+    { id: 'S9705', value: null },
+    { id: 'S9706', value: '  ' },
+    { id: 'S9707', value: undefined },
+  ])('refuses unverified station identity for new point $id', async ({ id, value }) => {
+    const table = id + '_data_real';
+    await statement(
+      `CREATE TABLE ${qualified(table)} (sample int${value === undefined ? '' : ', station_id nvarchar(64)'})`,
+    );
+    createdTables.push(table);
+    const row = value === undefined ? { sample: 1 } : { sample: 1, station_id: value };
+    await database.withSchema(schema).table(table).insert(row);
+    await expect(
+      clearNewConnectionMeasurements(primary, input(id), database),
+    ).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'MEASUREMENT_CLEANUP_FAILED',
+    });
+    expect(await database.withSchema(schema).table(table).select('*')).toEqual([row]);
+    expect(
+      await database
+        .withSchema(schema)
+        .table(MEASUREMENT_CLEANUP_RECEIPTS_TABLE)
+        .where('station_id', id)
+        .select('station_id'),
+    ).toEqual([]);
+  });
+
+  it('allows independent stations concurrently but serializes both cleanup paths for the same station', async () => {
+    const first = 'S9711',
+      other = 'S9712';
+    for (const station of [first, other]) {
+      const name = station + '_data_real';
+      await statement(
+        `CREATE TABLE ${qualified(name)} (station_id nvarchar(64), o2_value nvarchar(20), o2_units nvarchar(20), o2_status nvarchar(20))`,
+      );
+      createdTables.push(name);
+      await database
+        .withSchema(schema)
+        .table(name)
+        .insert({ station_id: station, o2_value: '8', o2_units: '%', o2_status: 'Normal' });
+    }
+    // Fail immediately on application lock conflicts, without polling or racing a timer.
+    let receiptReads = 0;
+    const contender = {
+      transaction: (callback: (trx: Knex.Transaction) => Promise<void>) =>
+        database.transaction(async (trx) => {
+          await trx.raw('SET LOCK_TIMEOUT 1000');
+          try {
+            await callback({
+              raw: (sql: string, bindings?: Knex.RawBinding[]) => {
+                if (sql.includes('SELECT station_id FROM')) receiptReads++;
+                const query = sql.replace(/@LockTimeout = \d+/, '@LockTimeout = 0');
+                return bindings ? trx.raw(query, bindings) : trx.raw(query);
+              },
+            } as unknown as Knex.Transaction);
+          } finally {
+            await trx.raw('SET LOCK_TIMEOUT -1');
+          }
+        }),
+    } as unknown as Knex;
+    await database.transaction(async (trx) => {
+      const held = {
+        transaction: (callback: (transaction: Knex.Transaction) => Promise<void>) => callback(trx),
+      } as unknown as Knex;
+      await clearAddedParameterMeasurements(addedInput(first, 9711, 'O2 (%)'), held);
+      await expect(
+        clearNewConnectionMeasurements(primary, input(first.toLowerCase()), contender),
+      ).rejects.toMatchObject({
+        statusCode: 503,
+        code: 'MEASUREMENT_CLEANUP_FAILED',
+      });
+      expect(receiptReads).toBe(0);
+      await clearNewConnectionMeasurements(primary, input(other), contender);
+      expect(receiptReads).toBe(1);
+    });
+    expect(await count(first + '_data_real')).toBe(1);
+    expect(await count(other + '_data_real')).toBe(0);
+  }, 30000);
+
   it('blocks concurrent inserts until cleanup commits and preserves them through retries', async () => {
     const station = 'จุด.01?]';
     let insertFinished = false;
@@ -426,7 +767,7 @@ sqlDescribe('measurement cleanup on an isolated SQL Server', () => {
             raw: async (sql: string, bindings?: Knex.RawBinding[]) => {
               if (sql === 'SELECT SYSUTCDATETIME() AS cleared_at') {
                 writer = statement(
-                  `INSERT INTO ${qualified(`${station}_data_real`)} VALUES (N'arrived-after-cutoff')`,
+                  `INSERT INTO ${qualified(`${station}_data_real`)} VALUES (N'จุด.01?]', N'arrived-after-cutoff')`,
                 ).then(() => {
                   insertFinished = true;
                 });

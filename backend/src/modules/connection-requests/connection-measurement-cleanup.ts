@@ -1,8 +1,12 @@
-import { createHash } from 'node:crypto';
 import type { Knex } from 'knex';
 import { env } from '../../config/env';
 import { parameterSourceDb } from '../../config/parameter-source-database';
-import { logger } from '../../config/logger';
+import {
+  CleanupCheckError,
+  lockCleanupStations,
+  lockStationTable,
+  logCleanupFailure,
+} from './measurement-cleanup-guard';
 import { AppError } from '../../shared/errors/AppError';
 import {
   cleanupSqlIdentifier,
@@ -70,21 +74,10 @@ export async function clearNewConnectionMeasurements(
     }
     if (newStationIds.length === 0) return;
 
-    // Stable across rolled-back direct creations (which consume identity IDs).
-    // Namespace receipts when multiple POMS databases share one parameter DB.
-    const sourceKey = createHash('sha256')
-      .update(JSON.stringify([env.DB_HOST.toLowerCase(), env.DB_PORT, env.DB_NAME.toLowerCase()]))
-      .digest('hex');
     const schema = env.PARAMETER_DB_SCHEMA;
     const receipts = `${cleanupSqlIdentifier(schema)}.${cleanupSqlIdentifier(MEASUREMENT_CLEANUP_RECEIPTS_TABLE)}`;
     await source.transaction(async (trx) => {
-      await trx.raw(
-        `DECLARE @result int;
-         EXEC @result = sys.sp_getapplock @Resource = ?,
-           @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 15000;
-         IF @result < 0 THROW 51000, 'Measurement cleanup lock unavailable', 1;`,
-        [`poms-measurement-cleanup:${sourceKey}`],
-      );
+      const sourceKey = await lockCleanupStations(trx, newStationIds);
       const pending: string[] = [];
       for (const stationId of newStationIds) {
         const [receipt] = await trx.raw(
@@ -101,7 +94,8 @@ export async function clearNewConnectionMeasurements(
         "SELECT HAS_PERMS_BY_NAME(?, 'SCHEMA', 'VIEW DEFINITION') AS can_inspect",
         [schema],
       );
-      if (Number(permission?.can_inspect) !== 1) throw new Error('Source metadata unavailable');
+      if (Number(permission?.can_inspect) !== 1)
+        throw new CleanupCheckError('metadata_unavailable');
 
       const tableResults = new Map<string, TableResult[]>();
       const existingTables: string[] = [];
@@ -112,26 +106,13 @@ export async function clearNewConnectionMeasurements(
         tableResults.set(stationId, results);
         for (const interval of CONNECTION_CLEANUP_INTERVALS) {
           const tableName = `${stationId}_data_${interval}`;
-          const [table] = await trx.raw(
-            `SELECT t.object_id FROM sys.tables AS t
-             INNER JOIN sys.schemas AS s ON s.schema_id = t.schema_id
-             WHERE s.name = ? AND t.name = ?`,
-            [schema, tableName],
-          );
+          const table = await lockStationTable(trx, schema, tableName, stationId);
           if (!table) {
             results.push({ tableName, rowCount: 0, skippedMissing: true });
             continue;
           }
-          const qualified = `${cleanupSqlIdentifier(schema)}.${cleanupSqlIdentifier(tableName)}`;
-          // Bind the entire statement so punctuation in a quoted point code
-          // (notably ?) cannot be interpreted as a Knex value placeholder.
-          const [count] = await trx.raw('EXEC sys.sp_executesql ?', [
-            `SELECT COUNT_BIG(*) AS row_count FROM ${qualified} WITH (TABLOCKX, HOLDLOCK)`,
-          ]);
-          const rowCount = Number(count?.row_count);
-          if (!Number.isSafeInteger(rowCount) || rowCount < 0) throw new Error('Invalid row count');
-          results.push({ tableName, rowCount, skippedMissing: false });
-          existingTables.push(qualified);
+          results.push({ tableName, rowCount: table.rowCount, skippedMissing: false });
+          existingTables.push(table.qualified);
         }
       }
       const [clock] = await trx.raw('SELECT SYSUTCDATETIME() AS cleared_at');
@@ -158,10 +139,8 @@ export async function clearNewConnectionMeasurements(
         );
       }
     });
-  } catch {
-    logger.error('[connection-measurement-cleanup] Cleanup could not be confirmed', {
-      requestId: input.requestId,
-    });
+  } catch (error) {
+    logCleanupFailure(input.requestId, input.requestType, error);
     // A lost commit acknowledgement is also a failure. A retry reads the durable
     // receipt first, so it does not erase measurements received after that commit.
     throw cleanupFailure();

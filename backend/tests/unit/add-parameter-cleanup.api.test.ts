@@ -279,6 +279,167 @@ describe('approved added parameters clear only their prior measurements', () => 
     });
   });
 
+  it('connects O2 alongside empty legacy rows and clears only the percent measurements', async () => {
+    parameterSelection(['O2 (%)']);
+    addSourceFamily('o2', '8.1', '%', 'Normal');
+    for (const interval of intervals) {
+      source.execute(`INSERT INTO ingest.S2001_data_${interval}
+        (station_id, cdate, ctime, co_value, co_units, co_status, o2_value, o2_units, o2_status)
+        VALUES ('S2001', '2026-10-25', '10:14:00', '12', 'ppm', 'Normal', '', '', ''),
+               ('S2001', '2026-10-25', '10:13:00', '11', 'ppm', 'Normal', NULL, NULL, '')`);
+    }
+
+    const verified = await approve();
+    expect(verified.status).toBe(200);
+    expect(verified.body.data.status).toBe('CONNECTED');
+    for (const interval of intervals) {
+      const rows = await parameterSourceDb
+        .withSchema('ingest')
+        .table(`S2001_data_${interval}`)
+        .select('co_value', 'o2_value', 'o2_units', 'o2_status')
+        .orderBy('ctime');
+      expect(rows).toEqual([
+        { co_value: '11', o2_value: null, o2_units: null, o2_status: '' },
+        { co_value: '12', o2_value: '', o2_units: '', o2_status: '' },
+        { co_value: '12.5', o2_value: null, o2_units: '%', o2_status: null },
+      ]);
+    }
+    expect(
+      await parameterSourceDb
+        .withSchema('ingest')
+        .table('parameter_measurement_cleanup_receipts')
+        .select('parameter_label'),
+    ).toEqual([{ parameter_label: 'O2 (%)' }]);
+  });
+
+  it.each([
+    { value: '0', status: '' },
+    { value: '', status: 'Normal' },
+  ])('blocks unitless O2 with value "$value" and status "$status"', async ({ value, status }) => {
+    parameterSelection(['O2 (%)']);
+    addSourceFamily('o2', '8.1', '%', 'Normal');
+    source.execute("UPDATE ingest.S2001_data_test SET o2_value = ?, o2_units = '', o2_status = ?", [
+      value,
+      status,
+    ]);
+
+    const verified = await approve();
+    expect(verified.status).toBe(503);
+    expect(verified.body.error.code).toBe('MEASUREMENT_CLEANUP_FAILED');
+    expect(await db('cems_wpms_connection_requests').where({ id: 101 }).first('status')).toEqual({
+      status: 'CONNECTION_CONFIRMED',
+    });
+    expect(
+      await parameterSourceDb.withSchema('ingest').table('S2001_data_real').select('o2_value'),
+    ).toEqual([{ o2_value: '8.1' }]);
+  });
+
+  it.each([
+    { interval: 'real', unit: '%', value: '6.5', status: 'Normal' },
+    { interval: 'test', unit: '%', value: '6.5', status: 'Normal' },
+    { interval: 'test', unit: '', value: '', status: '' },
+  ])(
+    'rejects mixed station_id rows in $interval before any O2 update (value "$value")',
+    async ({ interval, unit, value, status }) => {
+      parameterSelection(['O2 (%)']);
+      addSourceFamily('o2', '8.1', '%', 'Normal');
+      source.execute(
+        `INSERT INTO ingest.S2001_data_${interval}
+      (station_id, co_value, o2_value, o2_units, o2_status) VALUES ('S3007', '10', ?, ?, ?)`,
+        [value, unit, status],
+      );
+
+      const verified = await approve();
+      expect(verified.status).toBe(503);
+      expect(verified.body.error.code).toBe('MEASUREMENT_CLEANUP_FAILED');
+      expect(source.state.updateAttempts).toBe(0);
+      expect(await db('cems_wpms_connection_requests').where({ id: 101 }).first('status')).toEqual({
+        status: 'CONNECTION_CONFIRMED',
+      });
+      expect(
+        await parameterSourceDb
+          .withSchema('ingest')
+          .table(`S2001_data_${interval}`)
+          .select('station_id', 'co_value', 'o2_value', 'o2_units', 'o2_status')
+          .orderBy('station_id'),
+      ).toEqual([
+        {
+          station_id: 'S2001',
+          co_value: '12.5',
+          o2_value: '8.1',
+          o2_units: '%',
+          o2_status: 'Normal',
+        },
+        { station_id: 'S3007', co_value: '10', o2_value: value, o2_units: unit, o2_status: status },
+      ]);
+      expect(
+        await parameterSourceDb
+          .withSchema('ingest')
+          .table('parameter_measurement_cleanup_receipts')
+          .select('station_id'),
+      ).toEqual([]);
+    },
+  );
+
+  it('checks station_id per point and allows retry after the source is corrected', async () => {
+    primary.execute(`INSERT INTO cems_wpms_measurement_points
+      (id, request_id, point_code, point_name, point_type, parameters_json)
+      VALUES (202, 101, 'S3007', 'Second stack', 'STACK', '["NOx (ppm)"]')`);
+    primary.execute(`INSERT INTO cems_wpms_connected_measurement_points
+      (id, eligible_factory_id, factory_id, factory_name, factory_registration_no, system_type, point_code, point_name, parameters_json)
+      VALUES (302, 17, 'FACTORY-A', 'Factory A', 'REG-A', 'CEMS', 'S3007', 'Second stack', '["CO (ppm)"]')`);
+    source.createTable('S3007_data_real', [
+      { station_id: 'S3007', nox_value: '10', nox_units: 'ppm', nox_status: 'Normal' },
+      { station_id: 'S2001', nox_value: '20', nox_units: 'ppm', nox_status: 'Normal' },
+    ]);
+    const rejected = await approve();
+    expect(rejected.status).toBe(503);
+    expect(source.state.updateAttempts).toBe(0);
+    expect(
+      await parameterSourceDb
+        .withSchema('ingest')
+        .table('parameter_measurement_cleanup_receipts')
+        .select('station_id'),
+    ).toEqual([]);
+    source.execute("DELETE FROM ingest.S3007_data_real WHERE station_id = 'S2001'");
+    const retry = await approve();
+    expect(retry.status).toBe(200);
+    expect(
+      await parameterSourceDb
+        .withSchema('ingest')
+        .table('parameter_measurement_cleanup_receipts')
+        .select('station_id')
+        .orderBy('station_id'),
+    ).toEqual([{ station_id: 'S2001' }, { station_id: 'S3007' }]);
+  });
+
+  it.each([null, '', '   '])('blocks an unidentifiable station_id (%j)', async (stationId) => {
+    source.execute('UPDATE ingest.S2001_data_1day SET station_id = ?', [stationId]);
+    expect((await approve()).status).toBe(503);
+    expect(source.state.updateAttempts).toBe(0);
+  });
+
+  it('blocks a table without station_id even for a dedicated parameter family', async () => {
+    parameterSelection(['CO2 (%)']);
+    addSourceFamily('co2_percent', '10.4', '%', 'Normal');
+    source.execute(`DELETE FROM sys.columns WHERE name = 'station_id'
+      AND object_id = (SELECT object_id FROM sys.tables WHERE name = 'S2001_data_5m')`);
+    expect((await approve()).status).toBe(503);
+    expect(source.state.updateAttempts).toBe(0);
+  });
+
+  it('accepts a matching station_id with padding and different case and an empty interval', async () => {
+    source.execute("UPDATE ingest.S2001_data_real SET station_id = ' s2001 '");
+    source.execute('DELETE FROM ingest.S2001_data_1day');
+    expect((await approve()).status).toBe(200);
+    expect(
+      await parameterSourceDb
+        .withSchema('ingest')
+        .table('S2001_data_real')
+        .select('station_id', 'nox_value', 'co_value'),
+    ).toEqual([{ station_id: ' s2001 ', nox_value: null, co_value: '12.5' }]);
+  });
+
   it('refuses approval when the source unit is missing instead of leaving ambiguous test values active', async () => {
     source.execute('UPDATE ingest.S2001_data_real SET nox_units = NULL');
     const verified = await approve();

@@ -3,6 +3,12 @@ import type { Knex } from 'knex';
 import { env } from '../../config/env';
 import { parameterSourceDb } from '../../config/parameter-source-database';
 import { AppError } from '../../shared/errors/AppError';
+import {
+  CleanupCheckError,
+  lockCleanupStations,
+  lockStationTable,
+  logCleanupFailure,
+} from './measurement-cleanup-guard';
 import { CONNECTION_CLEANUP_INTERVALS } from './connection-measurement-cleanup';
 import { cleanupSqlIdentifier } from './connection-measurement-cleanup-schema';
 import { PARAMETER_CLEANUP_RECEIPTS_TABLE } from './parameter-measurement-cleanup-schema';
@@ -25,10 +31,6 @@ interface ParameterCleanupInput {
   points: ParameterCleanupPoint[];
 }
 
-interface SourceColumn {
-  name: string;
-  is_nullable: boolean | number;
-}
 interface TableResult {
   tableName: string;
   skippedMissing: boolean;
@@ -80,17 +82,11 @@ export async function clearAddedParameterMeasurements(
       .filter((point) => point.parameters.length > 0);
     if (points.length === 0) return;
     await source.transaction(async (trx) => {
-      const sourceKey = createHash('sha256')
-        .update(JSON.stringify([env.DB_HOST.toLowerCase(), env.DB_PORT, env.DB_NAME.toLowerCase()]))
-        .digest('hex');
-      const receipts = `${cleanupSqlIdentifier(env.PARAMETER_DB_SCHEMA)}.${cleanupSqlIdentifier(PARAMETER_CLEANUP_RECEIPTS_TABLE)}`;
-      await trx.raw(
-        `DECLARE @result int;
-        EXEC @result = sys.sp_getapplock @Resource = ?,
-          @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 15000;
-        IF @result < 0 THROW 51000, 'Parameter cleanup lock unavailable', 1;`,
-        [`poms-measurement-cleanup:${sourceKey}`],
+      const sourceKey = await lockCleanupStations(
+        trx,
+        points.map((point) => point.stationId),
       );
+      const receipts = `${cleanupSqlIdentifier(env.PARAMETER_DB_SCHEMA)}.${cleanupSqlIdentifier(PARAMETER_CLEANUP_RECEIPTS_TABLE)}`;
       const pending = [];
       for (const point of points.sort((a, b) => a.stationId.localeCompare(b.stationId))) {
         const parameters = [];
@@ -113,35 +109,26 @@ export async function clearAddedParameterMeasurements(
         "SELECT HAS_PERMS_BY_NAME(?, 'SCHEMA', 'VIEW DEFINITION') AS can_inspect",
         [env.PARAMETER_DB_SCHEMA],
       );
-      if (Number(permission?.can_inspect) !== 1) throw new Error('Source metadata unavailable');
+      if (Number(permission?.can_inspect) !== 1)
+        throw new CleanupCheckError('metadata_unavailable');
       const updates: Array<{ sql: string; verify: string; unit?: string }> = [];
       for (const point of pending) {
         for (const interval of CONNECTION_CLEANUP_INTERVALS) {
           const tableName = `${point.stationId}_data_${interval}`;
-          const tables = await trx.raw(
-            `SELECT t.object_id FROM sys.tables AS t
-            INNER JOIN sys.schemas AS s ON s.schema_id = t.schema_id
-            WHERE s.name = ? AND t.name = ?`,
-            [env.PARAMETER_DB_SCHEMA, tableName],
+          const table = await lockStationTable(
+            trx,
+            env.PARAMETER_DB_SCHEMA,
+            tableName,
+            point.stationId,
           );
           for (const parameter of point.parameters)
-            parameter.results.push({ tableName, skippedMissing: tables.length === 0 });
-          if (tables.length === 0) continue;
-          const columns: SourceColumn[] = await trx.raw(
-            `SELECT c.name, c.is_nullable FROM sys.columns AS c
-            INNER JOIN sys.tables AS t ON t.object_id = c.object_id
-            INNER JOIN sys.schemas AS s ON s.schema_id = t.schema_id
-            WHERE s.name = ? AND t.name = ?`,
-            [env.PARAMETER_DB_SCHEMA, tableName],
-          );
-          const qualified = `${cleanupSqlIdentifier(env.PARAMETER_DB_SCHEMA)}.${cleanupSqlIdentifier(tableName)}`;
-          await trx.raw('EXEC sys.sp_executesql ?', [
-            `SELECT COUNT_BIG(*) AS row_count FROM ${qualified} WITH (TABLOCKX, HOLDLOCK)`,
-          ]);
+            parameter.results.push({ tableName, skippedMissing: !table });
+          if (!table) continue;
+          const { qualified, columns } = table;
           for (const { label } of point.parameters) {
             const parameter = parseMeasurementParameter(label);
             if (!parameter.nameKey || (!parameter.unitKey && !parameter.dimensionless))
-              throw new Error('Parameter unit is required');
+              throw new CleanupCheckError('unit_ambiguous', tableName);
             if (
               point.connectedParameters.some((existing) => {
                 const protectedParameter = parseMeasurementParameter(existing);
@@ -152,7 +139,7 @@ export async function clearAddedParameterMeasurements(
                 );
               })
             )
-              throw new Error('Existing parameter unit is ambiguous');
+              throw new CleanupCheckError('unit_ambiguous', tableName);
             const families = resolveMeasurementParameterFamilies(
               columns.map((column) => column.name),
               label,
@@ -169,8 +156,11 @@ export async function clearAddedParameterMeasurements(
               )
                 throw new Error('Parameter columns unavailable');
               const ownsWholeFamily = family.unitSpecific || parameter.dimensionless;
-              const unitsColumn = family.unitsColumn;
-              if (!unitsColumn && !ownsWholeFamily) throw new Error('Source unit is unavailable');
+              const unitsColumn = family.unitsColumn
+                ? cleanupSqlIdentifier(family.unitsColumn)
+                : null;
+              if (!unitsColumn && !ownsWholeFamily)
+                throw new CleanupCheckError('unit_ambiguous', tableName);
               for (const existing of point.connectedParameters) {
                 const protectedParameter = parseMeasurementParameter(existing);
                 const sharesColumns = resolveMeasurementParameterFamilies(
@@ -190,10 +180,16 @@ export async function clearAddedParameterMeasurements(
                 )
                   throw new Error('Source columns belong to an existing parameter');
               }
-              const hasData = `(${cleanupSqlIdentifier(value.name)} IS NOT NULL OR ${cleanupSqlIdentifier(status.name)} IS NOT NULL)`;
+              const valueColumn = cleanupSqlIdentifier(value.name);
+              const statusColumn = cleanupSqlIdentifier(status.name);
+              const hasData = `(${valueColumn} IS NOT NULL OR ${statusColumn} IS NOT NULL)`;
+              // Legacy rows can store three empty strings before a channel starts.
+              // Ignore only empty placeholders during unit discovery. Zero is still data.
               const sourceUnits: Array<{ parameter_unit: unknown }> = unitsColumn
                 ? await trx.raw('EXEC sys.sp_executesql ?', [
-                    `SELECT DISTINCT ${cleanupSqlIdentifier(unitsColumn)} AS parameter_unit FROM ${qualified} WHERE ${hasData}`,
+                    `SELECT DISTINCT ${unitsColumn} AS parameter_unit FROM ${qualified}
+                     WHERE ${hasData} AND (DATALENGTH(${valueColumn}) > 0
+                       OR DATALENGTH(${statusColumn}) > 0 OR DATALENGTH(${unitsColumn}) > 0)`,
                   ])
                 : [];
               if (ownsWholeFamily) {
@@ -205,25 +201,25 @@ export async function clearAddedParameterMeasurements(
                   )
                     continue;
                   if (!measurementParameterUnitMatches(parameter, sourceUnit))
-                    throw new Error('Source unit contradicts its parameter family');
+                    throw new CleanupCheckError('unit_ambiguous', tableName);
                 }
                 updates.push({
-                  sql: `UPDATE ${qualified} SET ${cleanupSqlIdentifier(value.name)} = NULL, ${cleanupSqlIdentifier(status.name)} = NULL`,
+                  sql: `UPDATE ${qualified} SET ${valueColumn} = NULL, ${statusColumn} = NULL`,
                   verify: `SELECT COUNT_BIG(*) AS remaining_count FROM ${qualified} WHERE ${hasData}`,
                 });
               } else {
-                if (!unitsColumn) throw new Error('Source unit is unavailable');
+                if (!unitsColumn) throw new CleanupCheckError('unit_ambiguous', tableName);
                 for (const { parameter_unit: sourceUnit } of sourceUnits) {
                   if (
                     typeof sourceUnit !== 'string' ||
                     !unitKey(sourceUnit) ||
                     sourceUnit.length > 255
                   )
-                    throw new Error('Source unit is ambiguous');
+                    throw new CleanupCheckError('unit_ambiguous', tableName);
                   if (!measurementParameterUnitMatches(parameter, sourceUnit)) continue;
                   updates.push({
-                    sql: `UPDATE ${qualified} SET ${cleanupSqlIdentifier(value.name)} = NULL, ${cleanupSqlIdentifier(status.name)} = NULL WHERE ${cleanupSqlIdentifier(unitsColumn)} = @unit`,
-                    verify: `SELECT COUNT_BIG(*) AS remaining_count FROM ${qualified} WHERE ${cleanupSqlIdentifier(unitsColumn)} = @unit AND ${hasData}`,
+                    sql: `UPDATE ${qualified} SET ${valueColumn} = NULL, ${statusColumn} = NULL WHERE ${unitsColumn} = @unit`,
+                    verify: `SELECT COUNT_BIG(*) AS remaining_count FROM ${qualified} WHERE ${unitsColumn} = @unit AND ${hasData}`,
                     unit: sourceUnit,
                   });
                 }
@@ -264,7 +260,8 @@ export async function clearAddedParameterMeasurements(
             ],
           );
     });
-  } catch {
+  } catch (error) {
+    logCleanupFailure(input.requestId, 'ADD_PARAMETER', error);
     throw new AppError(
       'Unable to clear added parameter measurements; connection was not completed',
       503,
