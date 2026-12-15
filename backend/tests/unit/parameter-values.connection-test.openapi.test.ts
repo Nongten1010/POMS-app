@@ -83,6 +83,8 @@ describe('connection-test OpenAPI contract', () => {
     expect(operation.description).toContain('ADD_PARAMETER');
     expect(operation.description).toContain('*_value');
     expect(operation.description).toContain('*_status');
+    expect(operation.description).toContain('ตรวจ station_id ทุกแถว');
+    expect(operation.description).toContain('หยุดทั้งคำขอก่อนอัปเดต');
     expect(operation.description).toContain('ห้ามลบแถว');
     expect(operation.description).toContain('1day');
     expect(operation.responses['503'].content['application/json'].example.error).toMatchObject({

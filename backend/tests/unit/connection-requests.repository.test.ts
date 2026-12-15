@@ -202,6 +202,17 @@ describe('connectionRequestsRepository query helpers', () => {
     expect(compiled.bindings).toEqual(['40100007125560', 17]);
   });
 
+  it('packs connected point lookups above the SQL Server binding ceiling', () => {
+    const eligibleIds = Array.from({ length: 1_100 }, (_, index) => index + 1);
+    const factoryIds = eligibleIds.map((id) => `REG-${id}`);
+    const compiled = buildConnectedMeasurementPointsQueryForTests(factoryIds, eligibleIds).toSQL();
+    const sql = compiled.sql.toLowerCase();
+
+    expect(sql).toContain('[factory_id] in (select [lookup_id] from openjson(?)');
+    expect(sql).toContain('or [eligible_factory_id] in (select [lookup_id] from openjson(?)');
+    expect(compiled.bindings).toEqual([JSON.stringify(factoryIds), JSON.stringify(eligibleIds)]);
+  });
+
   it('resolves direct connections from active eligible factories without requiring a POMS factory row', () => {
     const compiled = buildDirectConnectionFactoryQueryForTests(
       { factoryId: '10120000325542', factoryRegistrationNo: '3-34(3)-3/54นบ' },

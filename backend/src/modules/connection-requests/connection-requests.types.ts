@@ -678,6 +678,8 @@ export interface HomeMeasurementPointVisibility {
   measurementInstruments: MeasurementInstrumentsInput | null;
 }
 
+export const HOME_POINT_GENERATION = Symbol('homePointGeneration');
+
 export interface CurrentFactoryMeasurementPointDTO extends Omit<
   OperatorFactoryMeasurementPointDTO,
   'parameterStandards'
@@ -685,6 +687,7 @@ export interface CurrentFactoryMeasurementPointDTO extends Omit<
   factoryStatus?: PomsDisplayStatus;
   homeVisibility?: HomeMeasurementPointVisibility;
   connectedPointId?: number;
+  [HOME_POINT_GENERATION]?: string;
   sourceMeasurementPointId?: number;
   sourceRequestId?: number;
   pointType?: MeasurementPointInput['pointType'];

@@ -1,15 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { Knex } from 'knex';
+import request from 'supertest';
+import { createApp } from '../../src/app';
 import { db } from '../../src/config/database';
+import { parameterSourceDb } from '../../src/config/parameter-source-database';
 import {
   connectionRequestsRepository,
   buildConnectedFactoriesForAccessQueryForTests,
   buildFactoriesForAccessQueryForTests,
 } from '../../src/modules/connection-requests/connection-requests.repository';
 import { env } from '../../src/config/env';
-import { connectionRequestsService } from '../../src/modules/connection-requests/connection-requests.service';
+import {
+  connectionRequestsService,
+  enableOperatorHomeHourlySnapshots,
+  startPublicMapHourlyCache,
+  waitForPublicMapHourlyCache,
+} from '../../src/modules/connection-requests/connection-requests.service';
 import type { FactorySummaryDTO } from '../../src/modules/connection-requests/connection-requests.types';
+import { homeHourlySnapshotRepository } from '../../src/modules/parameter-values/home-hourly-snapshot.repository';
+import { parameterValuesRepository } from '../../src/modules/parameter-values/parameter-values.repository';
 import { parameterValuesService } from '../../src/modules/parameter-values/parameter-values.service';
+import { signTestAccessToken } from '../helpers/live-authorization-fixture';
 
 let pointRows: Record<string, unknown>[];
 const factory: FactorySummaryDTO = {
@@ -70,16 +81,10 @@ function point(overrides: Record<string, unknown> = {}) {
   };
 }
 
-beforeEach(() => {
-  pointRows = [point()];
-  connectionRequestsService.setClockForTests(() => new Date('2026-09-23T03:30:00Z'));
-  jest.spyOn(connectionRequestsRepository, 'listFactoriesForAccess').mockResolvedValue([factory]);
-  jest
-    .spyOn(connectionRequestsRepository, 'listFactoryMainTypeLabels')
-    .mockResolvedValue(new Map());
-  jest.spyOn(connectionRequestsRepository, 'listFavoriteFactoryIds').mockResolvedValue([]);
-  jest.spyOn(connectionRequestsRepository, 'listRequestsForFactories').mockResolvedValue([]);
-  jest.spyOn(parameterValuesService, 'latestHourly').mockImplementation(async (stationId) => ({
+function latestHourlyFixture(
+  stationId: string,
+): Awaited<ReturnType<typeof parameterValuesService.latestHourly>> {
+  return {
     data: [
       {
         station_id: stationId,
@@ -102,7 +107,27 @@ beforeEach(() => {
       registeredParameters: ['CO (ppm)', 'NOx (ppm)'],
       returnedColumns: [],
     },
-  }));
+  };
+}
+
+beforeEach(() => {
+  pointRows = [point()];
+  connectionRequestsService.setClockForTests(() => new Date('2026-09-23T03:30:00Z'));
+  jest.spyOn(connectionRequestsRepository, 'listFactoriesForAccess').mockResolvedValue([factory]);
+  jest
+    .spyOn(connectionRequestsRepository, 'listFactoryMainTypeLabels')
+    .mockResolvedValue(new Map());
+  jest.spyOn(connectionRequestsRepository, 'listFavoriteFactoryIds').mockResolvedValue([]);
+  jest.spyOn(connectionRequestsRepository, 'listRequestsForFactories').mockResolvedValue([]);
+  jest
+    .spyOn(parameterValuesService, 'latestHourly')
+    .mockImplementation(async (stationId) => latestHourlyFixture(stationId));
+  jest
+    .spyOn(parameterValuesService, 'prepareHomeHourlyReader')
+    .mockImplementation(
+      async (_stationIds, access, cutoff) => (stationId) =>
+        parameterValuesService.latestHourly(stationId, access, cutoff, { homeHour: true }),
+    );
   jest.spyOn(db.client, 'runner').mockImplementation((value: unknown) => ({
     run: async () => {
       const query = (value as Knex.QueryBuilder).toSQL();
@@ -118,7 +143,536 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+describe('Home dashboard connected point reads', () => {
+  let restoreSnapshotMode: () => void;
+
+  beforeEach(() => {
+    jest.spyOn(homeHourlySnapshotRepository, 'read').mockResolvedValue({
+      hasCompleted: false,
+      snapshots: new Map(),
+    });
+    restoreSnapshotMode = enableOperatorHomeHourlySnapshots();
+  });
+
+  afterEach(() => restoreSnapshotMode());
+
+  it('shares overlapping point and snapshot queries while keeping authorization and later reads independent', async () => {
+    const generation = '2026-09-23T09:30:00';
+    pointRows = [point({ point_generation: generation })];
+    jest
+      .mocked(connectionRequestsRepository.listFavoriteFactoryIds)
+      .mockImplementation(async (actorUserId) => (actorUserId === 42 ? [factory.factoryId] : []));
+    const pointQuery = jest.spyOn(db.client, 'runner').mockImplementation(() => ({
+      run: async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return pointRows;
+      },
+    }));
+    const snapshotQuery = jest
+      .mocked(homeHourlySnapshotRepository.read)
+      .mockImplementation(async ([id]) => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const stationId = id === 11 ? 'S0001' : 'S0002';
+        return {
+          hasCompleted: true,
+          snapshots: new Map([
+            [
+              id,
+              {
+                connectedPointId: id,
+                stationId,
+                pointGeneration: generation,
+                cutoff: '2026-09-23T09:00:00',
+                refreshedAt: new Date('2026-09-23T03:29:00Z'),
+                rows: latestHourlyFixture(stationId).data,
+              },
+            ],
+          ]),
+        };
+      });
+    const stationScope = jest
+      .spyOn(parameterValuesRepository, 'listAccessibleStationParametersForHome')
+      .mockImplementation(
+        async (stations) =>
+          new Map(stations.map((station) => [station, ['CO (ppm)', 'NOx (ppm)']])),
+      );
+    const actors = [42, 43, 44, 45];
+    const load = (actorUserId: number) =>
+      connectionRequestsService.listOperatorFactoryDashboard(actorUserId, 'ALL');
+
+    const results = await Promise.all(actors.map(load));
+
+    expect(pointQuery).toHaveBeenCalledTimes(1);
+    expect(snapshotQuery.mock.calls).toEqual([[[11]]]);
+    expect(connectionRequestsRepository.listFactoriesForAccess).toHaveBeenCalledTimes(4);
+    expect(stationScope.mock.calls.map(([, access]) => access.actorUserId).sort()).toEqual(actors);
+    expect(results.map(({ data }) => data[0].isFavorite)).toEqual([true, false, false, false]);
+    for (const { data } of results) {
+      expect(data[0].measurementPoints[0]).toMatchObject({
+        stationId: 'S0001',
+        latestMeasurement: { freshness: 'current' },
+      });
+    }
+
+    await load(42);
+    expect(snapshotQuery.mock.calls).toEqual([[[11]], [[11]]]);
+    pointRows = [point({ id: 12, point_code: 'S0002', point_generation: generation })];
+    const refreshed = await load(42);
+    expect(pointQuery).toHaveBeenCalledTimes(3);
+    expect(snapshotQuery.mock.calls).toEqual([[[11]], [[11]], [[12]]]);
+    expect(refreshed.data[0].measurementPoints[0].stationId).toBe('S0002');
+  });
+
+  it('keeps overlapping point lookups for different authorized factories separate', async () => {
+    const secondFactory = {
+      ...factory,
+      id: 2,
+      eligibleFactoryId: 18,
+      factoryId: 'factory-2',
+      newRegistrationNo: 'REG-2',
+    };
+    jest
+      .mocked(connectionRequestsRepository.listFactoriesForAccess)
+      .mockImplementation(async ({ actorUserId }) => [
+        actorUserId === 42 ? factory : secondFactory,
+      ]);
+    const pointQuery = jest.spyOn(db.client, 'runner').mockImplementation((value: unknown) => ({
+      run: async () => {
+        const { bindings } = (value as Knex.QueryBuilder).toSQL();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return bindings.includes(secondFactory.factoryId)
+          ? [
+              point({
+                id: 12,
+                eligible_factory_id: secondFactory.eligibleFactoryId,
+                factory_id: secondFactory.factoryId,
+                point_code: 'S0002',
+              }),
+            ]
+          : [point()];
+      },
+    }));
+
+    const results = await Promise.all(
+      [42, 43].map((actorUserId) =>
+        connectionRequestsService.listOperatorFactoryDashboard(actorUserId, 'OWN_FACTORY'),
+      ),
+    );
+
+    expect(pointQuery).toHaveBeenCalledTimes(2);
+    expect(
+      results.map(({ data }) =>
+        data.map(({ factoryId, measurementPoints }) => ({
+          factoryId,
+          stations: measurementPoints.map(({ stationId }) => stationId),
+        })),
+      ),
+    ).toEqual([
+      [{ factoryId: 'factory-1', stations: ['S0001'] }],
+      [{ factoryId: 'factory-2', stations: ['S0002'] }],
+    ]);
+  });
+
+  it('retries an overlapping point query after its rejection', async () => {
+    const failure = new Error('Temporary connected point read failure');
+    const pointLookup = jest
+      .spyOn(connectionRequestsRepository, 'listConnectedMeasurementPointsForFactories')
+      .mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        throw failure;
+      });
+
+    const load = () => connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+    const results = await Promise.allSettled([load(), load()]);
+    expect(results).toEqual([
+      { status: 'rejected', reason: failure },
+      { status: 'rejected', reason: failure },
+    ]);
+    expect(pointLookup).toHaveBeenCalledTimes(1);
+    await expect(load()).resolves.toMatchObject({ meta: { total: 1 } });
+    expect(pointLookup).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('durable Home hourly snapshots', () => {
+  const generation = '2026-09-23T09:30:00';
+
+  it('returns the same projection with station scope applied and no source reads after warmup', async () => {
+    pointRows = [point({ point_generation: generation })];
+    const baseline = await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+    jest.mocked(parameterValuesService.latestHourly).mockClear();
+    jest.mocked(parameterValuesService.prepareHomeHourlyReader).mockClear();
+    const authorizedStations = jest
+      .spyOn(parameterValuesRepository, 'listAccessibleStationParametersForHome')
+      .mockResolvedValue(new Map([['S0001', ['CO (ppm)', 'NOx (ppm)']]]));
+    const snapshots = jest.spyOn(homeHourlySnapshotRepository, 'read').mockResolvedValue({
+      hasCompleted: true,
+      snapshots: new Map([[11, {
+        connectedPointId: 11,
+        stationId: 'S0001',
+        pointGeneration: generation,
+        cutoff: '2026-09-23T09:00:00',
+        refreshedAt: new Date('2026-09-23T03:29:00Z'),
+        rows: latestHourlyFixture('S0001').data,
+      }]]),
+    });
+    const disable = enableOperatorHomeHourlySnapshots();
+    try {
+      const current = await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+      expect(current).toEqual(baseline);
+      expect(snapshots).toHaveBeenCalledWith([11]);
+      expect(authorizedStations).toHaveBeenCalledWith(
+        ['S0001'],
+        { actorUserId: 42, scope: 'ALL' },
+        expect.any(Number),
+      );
+      expect(parameterValuesService.latestHourly).not.toHaveBeenCalled();
+      expect(parameterValuesService.prepareHomeHourlyReader).not.toHaveBeenCalled();
+    } finally {
+      disable();
+    }
+  });
+
+  it('discards a replaced point generation without falling back to the source', async () => {
+    pointRows = [point({ point_generation: generation })];
+    jest.spyOn(homeHourlySnapshotRepository, 'read').mockResolvedValue({
+      hasCompleted: true,
+      snapshots: new Map([[11, {
+        connectedPointId: 11,
+        stationId: 'S0001',
+        pointGeneration: '2026-09-23T09:00:00',
+        cutoff: '2026-09-23T09:00:00',
+        refreshedAt: new Date('2026-09-23T03:29:00Z'),
+        rows: latestHourlyFixture('S0001').data,
+      }]]),
+    });
+    const disable = enableOperatorHomeHourlySnapshots();
+    try {
+      const result = await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+      expect(result.data[0].measurementPoints[0]).toMatchObject({
+        data: [],
+        latestMeasurement: { date: null, time: null, freshness: 'noData' },
+      });
+      expect(parameterValuesService.latestHourly).not.toHaveBeenCalled();
+      expect(parameterValuesService.prepareHomeHourlyReader).not.toHaveBeenCalled();
+    } finally {
+      disable();
+    }
+  });
+
+  it('keeps factory metadata and fails closed when the stored reading scope cannot be checked', async () => {
+    pointRows = [point({ point_generation: generation })];
+    jest
+      .spyOn(parameterValuesRepository, 'listAccessibleStationParametersForHome')
+      .mockRejectedValue(new Error('Database unavailable'));
+    jest.spyOn(homeHourlySnapshotRepository, 'read').mockResolvedValue({
+      hasCompleted: true,
+      snapshots: new Map([[11, {
+        connectedPointId: 11,
+        stationId: 'S0001',
+        pointGeneration: generation,
+        cutoff: '2026-09-23T09:00:00',
+        refreshedAt: new Date('2026-09-23T03:00:00Z'),
+        rows: latestHourlyFixture('S0001').data,
+      }]]),
+    });
+    const disable = enableOperatorHomeHourlySnapshots();
+    try {
+      const result = await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+      expect(result.data[0].measurementPoints[0]).toMatchObject({
+        stationId: 'S0001',
+        data: [],
+        latestMeasurement: { date: null, time: null, freshness: 'noData' },
+      });
+      expect(parameterValuesRepository.listAccessibleStationParametersForHome).toHaveBeenCalled();
+      expect(parameterValuesService.latestHourly).not.toHaveBeenCalled();
+      expect(parameterValuesService.prepareHomeHourlyReader).not.toHaveBeenCalled();
+    } finally {
+      disable();
+    }
+  });
+
+  it('uses the existing reader while the first complete sweep is running', async () => {
+    jest.spyOn(homeHourlySnapshotRepository, 'read').mockResolvedValue({
+      hasCompleted: false,
+      snapshots: new Map(),
+    });
+    const disable = enableOperatorHomeHourlySnapshots();
+    try {
+      const result = await connectionRequestsService.listOperatorFactoryDashboard(42, 'ALL');
+      expect(result.data[0].measurementPoints[0].latestMeasurement?.freshness).toBe('current');
+      expect(parameterValuesService.prepareHomeHourlyReader).toHaveBeenCalled();
+    } finally {
+      disable();
+    }
+  });
+});
+
 describe('home dashboard visibility projection', () => {
+  it.each([
+    { batchUnavailable: false, mode: 'using batched reads with a warm public map' },
+    { batchUnavailable: true, mode: 'when batch setup fails' },
+  ])('returns the assigned-region readings $mode', async ({ batchUnavailable }) => {
+    const region = 'ภาคตะวันออก';
+    const stations = ['S0001', 'S0002'];
+    pointRows = [
+      point(),
+      point({ id: 12, point_code: 'S0002' }),
+      point({ id: 13, point_code: 'S0003', monitoring_point_status: 'ได้รับการยกเว้นทั้งหมด' }),
+    ];
+    const stopPublicMap = batchUnavailable ? undefined : startPublicMapHourlyCache();
+    try {
+      if (stopPublicMap) {
+        expect(await waitForPublicMapHourlyCache()).toBe(true);
+        const publicMap = await request(createApp()).get('/api/v1/public/factory-map-points');
+        expect(publicMap.status).toBe(200);
+        expect(publicMap.body.data[0].measurementPoints[0].latestMeasurement.values).toMatchObject({
+          'CO (ppm)': { value: 999 },
+        });
+      }
+      jest.mocked(parameterValuesService.latestHourly).mockRestore();
+      jest.mocked(parameterValuesService.prepareHomeHourlyReader).mockRestore();
+
+      const stationAccessQueries: (readonly Knex.Value[])[] = [];
+      jest.spyOn(db.client, 'runner').mockImplementation((value: unknown) => ({
+        run: async () => {
+          const { sql, bindings } = (value as Knex.QueryBuilder).toSQL();
+          if (sql.includes('[p].[parameters_json]')) {
+            stationAccessQueries.push(bindings);
+            if (batchUnavailable && sql.includes('[requested]')) {
+              throw new Error('Station permission batch is unavailable');
+            }
+            if (!sql.includes('[pr].[region]') || !bindings.includes(region)) return [];
+            return pointRows
+              .filter((row) => bindings.some((binding) => binding === row.point_code))
+              .map((row) => ({ ...row, stationId: row.point_code }));
+          }
+          if (sql.includes('cems_wpms_connected_measurement_points')) return pointRows;
+          throw new Error('Unexpected POMS DB query');
+        },
+      }));
+
+      jest.spyOn(parameterSourceDb.client, 'runner').mockImplementation((value: unknown) => ({
+        run: async () => {
+          const { sql } = (value as Knex.QueryBuilder).toSQL();
+          if (sql.includes('requested.ordinal')) {
+            return stations.map((_, ordinal) => ({ ordinal, dateType: 'date', timeType: 'time' }));
+          }
+          if (sql.includes('TYPE_NAME(')) return { dateType: 'date', timeType: 'time' };
+          return stations
+            .filter((stationId) => sql.includes(`[${stationId}_data_60m]`))
+            .map((stationId) => ({
+              ...latestHourlyFixture(stationId).data[0],
+              co_value: stationId === 'S0001' ? 21 : 48,
+              __poms_home_hour_packet_ordinal: stations.indexOf(stationId),
+            }));
+        },
+      }));
+
+      const token = signTestAccessToken({
+        sub: '42',
+        userType: 'officer',
+        roles: ['diw_officer'],
+        scopes: { 'dashboard:view': 'IN_REGION' },
+        regionalAccess: { regions: [region] },
+      });
+      const response = await request(createApp())
+        .get('/api/v1/operator-factory-dashboard')
+        .set('Authorization', `Bearer ${token}`);
+
+      expect(response.status).toBe(200);
+      expect(response.body.meta).toEqual({ total: 1 });
+      expect(response.body.data[0].measurementPoints).toMatchObject([
+        {
+          stationId: 'S0001',
+          latestMeasurement: { freshness: 'current', values: { 'CO (ppm)': { value: 21 } } },
+        },
+        {
+          stationId: 'S0002',
+          latestMeasurement: { freshness: 'current', values: { 'CO (ppm)': { value: 48 } } },
+        },
+      ]);
+      const batch = expect.arrayContaining([...stations, region]);
+      expect(stationAccessQueries).toEqual(
+        batchUnavailable
+          ? [batch, ...stations.map((stationId) => expect.arrayContaining([stationId, region]))]
+          : [batch],
+      );
+      expect(stationAccessQueries.flat()).not.toContain('S0003');
+    } finally {
+      stopPublicMap?.();
+    }
+  });
+
+  it('serves four warm public map calls with the same results as the live reader', async () => {
+    pointRows = [point(), point({ id: 12, point_code: 'P0002', system_type: 'WPMS' })];
+    const queries = [{}, { systemType: 'CEMS' }, { systemType: 'WPMS' }, {}] as const;
+    const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+    const read = jest.mocked(parameterValuesService.latestHourly);
+    read.mockImplementation(async (stationId) => {
+      const result = latestHourlyFixture(stationId);
+      return stationId === 'P0002' ? { data: [], meta: { ...result.meta, count: 0 } } : result;
+    });
+    const live = await Promise.all(
+      queries.map((query) => connectionRequestsService.listPublicFactoryMapPoints(query)),
+    );
+    expect(
+      live[0].data[0].measurementPoints.map((item) => item.latestMeasurement?.freshness),
+    ).toEqual(['current', 'noData']);
+
+    prepare.mockClear();
+    read.mockClear();
+    const stop = startPublicMapHourlyCache();
+    try {
+      expect(await waitForPublicMapHourlyCache()).toBe(true);
+      const warm = await Promise.all(
+        queries.map((query) => connectionRequestsService.listPublicFactoryMapPoints(query)),
+      );
+
+      expect(warm).toEqual(live);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(prepare).toHaveBeenCalledWith(
+        ['S0001', 'P0002'],
+        { actorUserId: 0, scope: 'ALL' },
+        { date: '2026-09-23', hour: 9 },
+        { maxConcurrency: expect.any(Number) },
+      );
+      expect(read.mock.calls.map(([stationId]) => stationId)).toEqual(['S0001', 'P0002']);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each([
+    { id: 12 },
+    {
+      management_state_json: JSON.stringify({
+        factory: { visibility: 'VISIBLE', connectionStatus: 'CONNECTED' },
+        measurementPoints: { '11': { parameters: { 'NOx (ppm)': 'HIDDEN' } } },
+      }),
+    },
+  ])(
+    'reads the current point when its identity or visible parameter list changes',
+    async (change) => {
+      const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+      const read = jest.mocked(parameterValuesService.latestHourly);
+      const stop = startPublicMapHourlyCache();
+      try {
+        expect(await waitForPublicMapHourlyCache()).toBe(true);
+        prepare.mockClear();
+        read.mockClear();
+        pointRows = [point(change)];
+        const fresh = latestHourlyFixture('S0001');
+        read.mockResolvedValue({
+          ...fresh,
+          data: fresh.data.map((row) => ({ ...row, co_value: 50 })),
+        });
+
+        const result = await connectionRequestsService.listPublicFactoryMapPoints();
+        const measurement = result.data[0].measurementPoints[0];
+        expect(measurement.latestMeasurement?.values['CO (ppm)']).toMatchObject({ value: 50 });
+        if (change.management_state_json) {
+          expect(measurement.latestMeasurement?.values).not.toHaveProperty('NOx (ppm)');
+        }
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(read).toHaveBeenCalledTimes(1);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it('applies factory visibility changes before serving prepared measurements', async () => {
+    const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+    const read = jest.mocked(parameterValuesService.latestHourly);
+    const stop = startPublicMapHourlyCache();
+    try {
+      expect(await waitForPublicMapHourlyCache()).toBe(true);
+      prepare.mockClear();
+      read.mockClear();
+      pointRows = [
+        point({
+          management_state_json: JSON.stringify({
+            factory: { visibility: 'HIDDEN', connectionStatus: 'CONNECTED' },
+          }),
+        }),
+      ];
+
+      await expect(connectionRequestsService.listPublicFactoryMapPoints()).resolves.toEqual({
+        data: [],
+        meta: { total: 0 },
+      });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it('derives freshness from the measurement timestamp after the Bangkok hour changes', async () => {
+    let now = new Date('2026-09-23T03:59:20Z');
+    connectionRequestsService.setClockForTests(() => now);
+    const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+    const stop = startPublicMapHourlyCache();
+    try {
+      expect(await waitForPublicMapHourlyCache()).toBe(true);
+      const before = await connectionRequestsService.listPublicFactoryMapPoints();
+      expect(before.data[0].hasLatestHourlyMeasurement).toBe(true);
+
+      now = new Date('2026-09-23T04:00:00Z');
+      const after = await connectionRequestsService.listPublicFactoryMapPoints();
+      expect(after.data[0].hasLatestHourlyMeasurement).toBe(false);
+      expect(after.data[0].measurementPoints[0].latestMeasurement).toMatchObject({
+        date: '2026-09-23',
+        time: '09:00:00',
+        freshness: 'stale',
+        values: before.data[0].measurementPoints[0].latestMeasurement?.values,
+      });
+      expect(prepare).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it('prepares one batch for the visible valid stations on the public map', async () => {
+    pointRows = [
+      point(),
+      point({ id: 12 }),
+      point({ id: 13, point_code: 'P0002', system_type: 'WPMS' }),
+      point({ id: 14, point_code: 'invalid station' }),
+      point({ id: 15, point_code: 'S0003', monitoring_point_status: 'ได้รับการยกเว้นทั้งหมด' }),
+    ];
+    const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+    const readStation = jest.fn(async (stationId: string) => latestHourlyFixture(stationId));
+    prepare.mockResolvedValueOnce(readStation);
+
+    const result = await connectionRequestsService.listPublicFactoryMapPoints();
+
+    expect(prepare.mock.calls).toEqual([
+      [['S0001', 'P0002'], { actorUserId: 0, scope: 'ALL' }, { date: '2026-09-23', hour: 9 }],
+    ]);
+    expect(readStation.mock.calls.flat()).toEqual(['S0001', 'S0001', 'P0002']);
+    expect(parameterValuesService.latestHourly).not.toHaveBeenCalled();
+    expect(result.data[0].measurementPoints).toEqual(
+      expect.arrayContaining([expect.objectContaining({ stationId: 'invalid station', data: [] })]),
+    );
+  });
+
+  it('keeps individual reads for a public map with unavailable preparation', async () => {
+    const prepare = jest.mocked(parameterValuesService.prepareHomeHourlyReader);
+
+    prepare.mockRejectedValueOnce(new Error('Batch unavailable'));
+    const result = await connectionRequestsService.listPublicFactoryMapPoints();
+
+    expect(parameterValuesService.latestHourly).toHaveBeenLastCalledWith(
+      'S0001',
+      { actorUserId: 0, scope: 'ALL' },
+      { date: '2026-09-23', hour: 9 },
+      { homeHour: true },
+    );
+    expect(result.data[0].measurementPoints[0].latestMeasurement?.freshness).toBe('current');
+  });
+
   it.each(['ได้รับการยกเว้นทั้งหมด', 'อยู่ระหว่างขยายเวลา'])(
     'rejects direct station visibility for excluded status %s',
     async (status) => {

@@ -19,6 +19,10 @@ import {
   operatorFactoryRoutes,
   publicFactoryMapPointRoutes,
 } from './modules/connection-requests/connection-requests.routes';
+import {
+  createHomeLogoThumbnailMiddleware,
+  createHomeLogoThumbnailStore,
+} from './modules/connection-requests/home-logo-thumbnail';
 import { deviceConnectionsRoutes } from './modules/device-connections/device-connections.routes';
 import { parameterValuesRoutes } from './modules/parameter-values/parameter-values.routes';
 import {
@@ -42,8 +46,11 @@ import { menuBadgesRoutes } from './modules/menu-badges/menu-badges.routes';
 import { generalInformationRoutes } from './modules/general-information/general-information.routes';
 import { chatErrorHandler, createChatRoutes } from './modules/chat/chat.routes';
 
-export function createApp(): Application {
+export function createApp(
+  homeLogoThumbnailStore = createHomeLogoThumbnailStore(env.UPLOAD_DIR),
+): Application {
   const app = express();
+  app.locals.homeLogoThumbnailStore = homeLogoThumbnailStore;
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -67,6 +74,10 @@ export function createApp(): Application {
       error: { code: 'NOT_FOUND', message: 'File not found' },
     });
   });
+  app.use(
+    env.UPLOAD_PUBLIC_PATH,
+    createHomeLogoThumbnailMiddleware(env.UPLOAD_DIR, homeLogoThumbnailStore),
+  );
   app.use(
     env.UPLOAD_PUBLIC_PATH,
     express.static(path.resolve(env.UPLOAD_DIR), {

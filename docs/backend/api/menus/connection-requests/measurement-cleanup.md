@@ -33,6 +33,7 @@ curl --request POST \
 - ล้างเฉพาะตารางของ `pointCode` ในคำขอนั้น ไม่ล้างจุดอื่นแม้อยู่โรงงานเดียวกัน ไม่ใช้การล้างทั้งตารางกับ `ADD_PARAMETER` และไม่ล้างรหัสที่เคยมีแถวใน `cems_wpms_connected_measurement_points` รวมแถวที่เลิกใช้งานแล้ว ตรวจชื่อจุดที่ใช้แทนรหัสในข้อมูล legacy ที่ `point_code` ว่างด้วย
 - ตารางเป้าหมายคือ `<pointCode>_data_real`, `<pointCode>_data_1m`, `<pointCode>_data_5m`, `<pointCode>_data_60m`, `<pointCode>_data_1day`, `<pointCode>_data_test` ภายใต้ `PARAMETER_DB_SCHEMA` ลบเฉพาะแถว คงโครงสร้างตารางไว้
 - ครอบคลุม `POST /cems-wpms-requests/{id}/verify-connection`, direct `CONNECT` ผ่าน `/cems-wpms-requests/direct-connections` และ `/cems-wpms-requests/measurement-points`, รวมการอนุมัติจุดยกเว้นทั้งหมดผ่าน `/{id}/review` หรือ `/{id}/status` ที่เข้าสู่ `CONNECTED` ทันที การสร้างคำขอรอพิจารณา/รอแก้ไขและการบันทึกอุปกรณ์ยังไม่ล้าง
+- ก่อนลบแถวแรก ระบบตรวจ `station_id` ทุกแถวของทุกตารางที่มีอยู่ให้ตรงกับ `pointCode` ของตารางนั้น โดยตัดช่องว่างหัวท้ายและไม่แยกตัวพิมพ์เล็กใหญ่ หากขาดคอลัมน์แม้ตารางว่าง พบ `NULL` รหัสว่าง หรือรหัสของจุดอื่นแม้อยู่ในคำขอเดียวกัน ระบบหยุดทั้งคำขอด้วย `503 MEASUREMENT_CLEANUP_FAILED` โดยไม่ลบข้อมูลและไม่บันทึกผลการล้าง
 - จับ exclusive lock ของตารางที่มีอยู่ทุกตารางและทุกจุดที่จะล้างก่อนลบแถวแรก ช่วงที่จับล็อกครบคือจังหวะตัดข้อมูล แถวที่มีอยู่ขณะนั้นถูกล้าง การเขียนพร้อมกันต้องรอ commit และแถวที่เขียนภายหลังจะคงอยู่ รวมค่าที่มีเวลาตรวจวัดย้อนหลัง
 - ไม่ใช้ `verifiedAt`, `cdate`/`ctime` หรือ `udate`/`utime` เป็นเกณฑ์แบ่งแถวก่อน/หลัง จึงไม่ขึ้นกับนาฬิกาของเครื่องหรือการระบุวันยืนยันย้อนหลัง
 - ตารางที่ไม่มีให้ข้ามและบันทึก `skippedMissing: true` หากภายหลังสร้างตารางหรือเติมข้อมูล ไม่ย้อนล้างตารางนั้นอีก
@@ -44,8 +45,10 @@ curl --request POST \
 
 - เทียบพารามิเตอร์ที่จะเชื่อมต่อกับพารามิเตอร์ปัจจุบันของ active connected point โดยใช้ชื่อพร้อมหน่วยและ normalize Unicode แบบ NFKC; `Flow Rate`/`Flow` ถือเป็นชื่อเดียวกันเมื่อหน่วยตรงกัน พารามิเตอร์เดิมที่ติดมากับ payload เต็มไม่ใช่เป้าหมายล้าง; ไม่มีพารามิเตอร์เพิ่มใหม่ให้ข้ามการล้าง
 - ครอบคลุม `<pointCode>_data_real`, `_data_1m`, `_data_5m`, `_data_60m`, `_data_1day` และ `_data_test` ที่มีอยู่ แม้เลิกส่งข้อมูลใหม่เข้า `test` แล้วก็ตาม
+- ก่อนล้างค่า ระบบล็อกและตรวจ `station_id` ทุกแถวในตารางที่ต้องล้าง เทียบกับ `pointCode` ของจุดที่เชื่อมต่ออยู่โดยตัดช่องว่างหัวท้ายและไม่แยกตัวพิมพ์เล็กใหญ่ แม้แถวที่ค่าพารามิเตอร์ว่างก็ต้องตรงจุด หากขาดคอลัมน์ รหัสเป็น `NULL` ว่าง หรือมีข้อมูลต่างจุดปะปน ระบบตอบ `503 MEASUREMENT_CLEANUP_FAILED` โดยไม่ล้างค่าจุดใด ไม่บันทึก receipt ใหม่ และคงสถานะ `CONNECTION_CONFIRMED` ให้ตรวจข้อมูลต้นทางก่อนลองใหม่
 - อัปเดตเฉพาะ `*_value` และ `*_status` ของพารามิเตอร์เป้าหมายเป็น `NULL` ในข้อมูลที่มีอยู่ขณะจับล็อกครบ เก็บ `*_units`, `station_id`, วันเวลา พารามิเตอร์อื่น และทุกแถวไว้ **ห้าม `DELETE` แถว, `TRUNCATE`, ลบตาราง หรือถอดคอลัมน์**
 - ตัวอย่าง: เพิ่ม `NOx (ppm)` ในจุดที่มี `CO (ppm)` อยู่แล้ว จะล้างเฉพาะ `nox_value`/`nox_status`; ค่า `co_value`/`co_status`, `nox_units` และ timestamp ของแถวเดิมยังอยู่
+- เมื่อหาหน่วย ระบบข้ามแถวที่ `*_value`, `*_status` และ `*_units` ของพารามิเตอร์นั้นเป็น `NULL` หรือข้อความว่างความยาวศูนย์ (`''`) ทั้งสามช่อง เช่น แถวเก่าก่อนเพิ่ม `O2 (%)` จึงไม่ขวางการเชื่อมต่อ หาก `o2_value` เป็น `0` หรือมีเพียง `o2_status` เช่น `Normal` แต่ `o2_units` ว่าง ระบบยังตอบ `503 MEASUREMENT_CLEANUP_FAILED` เพื่อป้องกันการล้างผิดหน่วย
 - จับคู่คอลัมน์กับชื่อและหน่วยอย่างชัดเจน สำหรับ prefix ทั่วไปใช้ `*_units` แยกแถวของหน่วยที่ตรงกัน เพื่อคงข้อมูลต่างหน่วยไว้; ล้าง **ทุก family ที่ยืนยันว่าตรง** เช่น เพิ่ม `CO2 (ppm)` แล้วล้างทั้ง `co2_ppm_value/status` และ `co2_value/status` ของแถวหน่วย ppm โดยเก็บ `co2_percent_*` และ generic หน่วย `%` ไว้ ไม่หยุดที่ family แรกที่พบ
 - รักษา identifier จริง เช่น `pm2_5_*` ของ `PM2.5 (µg/m3)`. `pH` ที่ระบุเป็นไร้มิติชัดเจนใช้หน่วยว่างหรือ `NULL` ได้ รวม label เดิม `pH (pH)` โดยไม่ถือว่าเป็นพารามิเตอร์ใหม่ซ้ำ ข้อยกเว้นนี้ไม่ขยายให้พารามิเตอร์อื่น
 - หากจับคู่กำกวมหรือชุดคอลัมน์ทับกันจนแยกพารามิเตอร์เดิมที่ต้องรักษาไม่ได้ ให้หยุดด้วย `503 MEASUREMENT_CLEANUP_FAILED` โดยไม่เดาหรือล้างกว้างขึ้น. การอ่าน generic รุ่นเก่าที่ไม่มีหน่วยเพื่อ compatibility ไม่ใช่สิทธิ์ให้อนุมานการล้างพารามิเตอร์ที่ต้องมีหน่วย
@@ -91,6 +94,14 @@ curl --request POST \
 
 ## ข้อมูลสำหรับ backend และผู้ดูแล
 
+ก่อนตรวจประวัติการล้าง ระบบล็อกรหัสจุดตามลำดับเดียวกันทั้งสามประเภทคำขอ คำขอที่มีจุดซ้ำกันต้องรอกัน ส่วนคำขอคนละจุดทำงานพร้อมกันได้ ระหว่างเปลี่ยนรุ่น ระบบยังรอการล้างที่ถือสิทธิ์ผูกขาดแบบเดิม แต่ละการขอล็อกด้วย `sp_getapplock` รอได้ 15 วินาที การเขียนข้อมูลในตารางที่กำลังล้างยังต้องรอจนจบ transaction
+
+ตรวจ log ภายในตาม `requestId` และ `requestType` เมื่อเกิด `MEASUREMENT_CLEANUP_FAILED` โดยดู `reason` และ `tableName` ถ้ามี
+
+- `station_unavailable` หรือ `station_mismatch` ให้ตรวจคอลัมน์และเจ้าของข้อมูลทุกแถวก่อนลองใหม่ ห้ามเปลี่ยนรหัสหรือทิ้งแถวที่ผิดจุดโดยยังไม่ได้ยืนยันเจ้าของ
+- `unit_ambiguous` ให้ตรวจหน่วยที่ขาดหรือขัดแย้งกับพารามิเตอร์ และ `metadata_unavailable` ให้ตรวจสิทธิ์อ่านโครงสร้างตาราง
+- `lock_unavailable` หรือ `timeout` ให้ตรวจงานที่ถือล็อกและสถานะคำขอก่อนลองใหม่ ส่วน `cleanup_failed` ใช้เมื่อยืนยันสาเหตุข้างต้นไม่ได้ ระบบไม่ส่งรายละเอียดภายในกลับไปยังผู้เรียก
+
 Migration `0143_create_connection_measurement_cleanup_receipts` สำหรับจุดใหม่ สร้างตาราง `connection_measurement_cleanup_receipts` ในฐานค่าตาม `PARAMETER_DB_*` โดย fallback ไปฐานหลักตาม configuration เดิม Migration ไม่ล้างข้อมูลและไม่ backfill จุดเก่า ต้องรัน migration ก่อนเปิด application รุ่นนี้; ถ้า receipt table ไม่พร้อม ระบบตอบ `503` และยังไม่ยืนยันการเชื่อมต่อ
 
 สำหรับ `ADD_PARAMETER` ต้องรัน [`0145_create_parameter_measurement_cleanup_receipts.ts`](../../../../../backend/src/db/migrations/0145_create_parameter_measurement_cleanup_receipts.ts) ก่อนเริ่ม backend รุ่นนี้ด้วย Migration สร้างเฉพาะตาราง `parameter_measurement_cleanup_receipts` ในฐานค่า ไม่ล้างข้อมูลเดิม คีย์คือ `(source_key, request_id, station_id, parameter_key)` โดย `parameter_key` เป็น SHA-256 ของชื่อและหน่วยที่ normalize แล้ว; receipt เก็บผลใน transaction เดียวกับการอัปเดตค่า เก็บตารางและ receipt ไว้เมื่อ rollback migration เพื่อป้องกันล้างข้อมูลใหม่ซ้ำ
@@ -128,5 +139,5 @@ Migration `0143_create_connection_measurement_cleanup_receipts` สำหรั�
 - Runtime สำหรับจุดใหม่: [cleanup](../../../../../backend/src/modules/connection-requests/connection-measurement-cleanup.ts), [success transitions](../../../../../backend/src/modules/connection-requests/connection-requests.repository.ts)
 - Schema/migration: [receipt schema](../../../../../backend/src/modules/connection-requests/connection-measurement-cleanup-schema.ts), [migration](../../../../../backend/src/db/migrations/0143_create_connection_measurement_cleanup_receipts.ts)
 - Tests: [cleanup/retry/rollback](../../../../../backend/tests/unit/connection-measurement-cleanup.test.ts), [activation transitions](../../../../../backend/tests/unit/connection-requests.current-factory-profile.repository.test.ts), [direct connection](../../../../../backend/tests/unit/connection-requests.direct-connections.repository-happy-path.test.ts)
-- SQL Server opt-in: [concurrent insert และ rollback](../../../../../backend/tests/integration/connection-measurement-cleanup.sql-server.test.ts)
+- รัน [Integration Test บน SQL Server](../../../../../backend/tests/integration/connection-measurement-cleanup.sql-server.test.ts) จากรากโปรเจกต์ด้วย `bash backend/scripts/test-measurement-cleanup-sql-server.sh` เมื่อเปิด Docker ในเครื่องและติดตั้ง dependencies ของ backend แล้ว [สคริปต์ทดสอบ](../../../../../backend/scripts/test-measurement-cleanup-sql-server.sh) สร้าง SQL Server 2022 ชั่วคราวบนพอร์ตสุ่มของ `127.0.0.1` พร้อมบัญชีทดสอบแยกและข้อมูลจำลอง ตรวจกรณี O2 แถวว่าง ข้อมูลต่าง `station_id` ปะปนครบทั้งสามประเภทคำขอ การเขียนพร้อมกันและ rollback แล้วลบคอนเทนเนอร์เมื่อจบ
 - Runtime OpenAPI: [connection-requests.openapi.ts](../../../../../backend/src/modules/api-docs/connection-requests.openapi.ts)

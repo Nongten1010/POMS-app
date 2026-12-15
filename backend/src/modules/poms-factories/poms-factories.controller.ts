@@ -4,6 +4,7 @@ import { env } from '../../config/env';
 import { BadRequestError } from '../../shared/errors/AppError';
 import { getScopeDetails } from '../../shared/middlewares/authorize';
 import type { RegionalAccessDTO } from '../auth/regional-access';
+import { sendDocumentImageCreated } from '../connection-requests/connection-request-document-image.response';
 import { createConnectionRequestDocumentImageService } from '../connection-requests/connection-request-document-image.service';
 import { pomsFactoriesService } from './poms-factories.service';
 import {
@@ -221,9 +222,7 @@ export const pomsFactoriesController = {
           size: req.file.size,
         },
       });
-      const { storageKey: _storageKey, ...data } = documentImage;
-
-      res.status(StatusCodes.CREATED).json({ success: true, data });
+      sendDocumentImageCreated(res, documentImage);
     } catch (error) {
       next(error);
     }

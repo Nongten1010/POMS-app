@@ -67,6 +67,7 @@ jest.mock('../../src/modules/parameter-values/parameter-values.service', () => (
     calendarStatus: jest.fn(),
     calendarStatusDetails: jest.fn(),
     latestHourly: jest.fn(),
+    prepareHomeHourlyReader: jest.fn(),
     measurementStatistics: jest.fn(),
   },
 }));
@@ -79,6 +80,7 @@ jest.mock('../../src/modules/eligible-factories/eligible-factories.service', () 
 
 jest.mock('../../src/config/logger', () => ({
   logger: {
+    debug: jest.fn(),
     warn: jest.fn(),
   },
 }));
@@ -242,6 +244,11 @@ describe('connectionRequestsService', () => {
         returnedColumns: [],
       },
     });
+    mockedParameterValuesService.prepareHomeHourlyReader.mockImplementation(
+      async (_stationIds, access, cutoff) => (stationId) =>
+        mockedParameterValuesService.latestHourly(stationId, access, cutoff, { homeHour: true }),
+    );
+
     mockedParameterValuesService.measurementStatistics.mockResolvedValue({
       data: {
         summary: {
@@ -2014,10 +2021,7 @@ describe('connectionRequestsService', () => {
     });
     expect(mockedLogger.warn).toHaveBeenCalledWith(
       '[operator-factories] Failed to load latest hourly measurement values',
-      expect.objectContaining({
-        stationId: 'S0001',
-        reason: 'parameter source database unavailable',
-      }),
+      { errorType: 'Error' },
     );
   });
 

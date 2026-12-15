@@ -12,6 +12,7 @@ jest.mock('../../src/config/env', () => ({
 }));
 jest.mock('../../src/config/logger', () => ({ logger: { error: jest.fn() } }));
 
+import { logger } from '../../src/config/logger';
 import {
   clearNewConnectionMeasurements,
   CONNECTION_CLEANUP_INTERVALS,
@@ -31,6 +32,10 @@ function fixture() {
     canInspect: true,
     loseCommitReply: false,
     failReceipt: false,
+    missingStationColumn: '',
+    mismatchedStation: '',
+    locks: [] as unknown[][],
+    lockError: undefined as Error | undefined,
   };
   const primary = ((table: string) => {
     expect(table).toBe('cems_wpms_connected_measurement_points');
@@ -58,8 +63,10 @@ function fixture() {
         return name;
       };
       const raw = async (sql: string, bindings: unknown[] = []) => {
-        if (sql === 'EXEC sys.sp_executesql ?') sql = String(bindings[0]);
+        if (sql.startsWith('EXEC sys.sp_executesql')) sql = String(bindings[0]);
         if (sql.includes('sp_getapplock')) {
+          h.locks.push(bindings);
+          if (h.lockError) throw h.lockError;
           h.operations.push('application-lock');
           expect(sql).toContain("@LockOwner = 'Transaction'");
           expect(sql).toContain('IF @result < 0 THROW');
@@ -67,12 +74,27 @@ function fixture() {
         }
         if (sql.includes('SELECT station_id')) return receipts.has(String(bindings[1])) ? [{}] : [];
         if (sql.includes('HAS_PERMS_BY_NAME')) return [{ can_inspect: h.canInspect ? 1 : 0 }];
-        if (sql.includes('FROM sys.tables')) return tables.has(String(bindings[1])) ? [{}] : [];
+        if (sql.includes('FROM sys.tables')) {
+          const name = String(bindings[1]);
+          if (!tables.has(name)) return [];
+          return [
+            { name: name === h.missingStationColumn ? 'sample' : 'station_id', is_nullable: 1 },
+          ];
+        }
         if (sql.includes('COUNT_BIG')) {
           const table = tableForSql(sql);
           h.operations.push(`lock:${table}`);
           expect(sql).toContain('WITH (TABLOCKX, HOLDLOCK)');
-          return [{ row_count: String(tables.get(table)?.length) }];
+          if (sql.includes('mismatched_count')) {
+            expect(sql).toContain('UPPER(@stationId)');
+            expect(bindings[1]).toBe(table.slice(0, table.lastIndexOf('_data_')));
+          }
+          return [
+            {
+              row_count: String(tables.get(table)?.length),
+              mismatched_count: table === h.mismatchedStation ? '1' : '0',
+            },
+          ];
         }
         if (sql.includes('SYSUTCDATETIME'))
           return [{ cleared_at: new Date('2026-10-19T08:00:00Z') }];
@@ -140,6 +162,77 @@ describe('new point measurement cleanup', () => {
       expect(JSON.stringify([...h.receipts.values()])).not.toContain('test-before-cutoff');
     },
   );
+
+  it.each(['NEW_CONNECTION', 'ADD_MEASUREMENT_POINT'] as const)(
+    'checks the last point before the first DELETE in %s',
+    async (requestType) => {
+      const { h, run } = fixture();
+      h.mismatchedStation = 'S2002_data_test';
+      await expect(
+        run({ requestType, measurementPoints: [{ pointCode: 'S2001' }, { pointCode: 'S2002' }] }),
+      ).rejects.toMatchObject({
+        statusCode: 503,
+        code: 'MEASUREMENT_CLEANUP_FAILED',
+        details: { retryable: true },
+      });
+      expect(h.deletes).toBe(0);
+      expect(h.receipts.size).toBe(0);
+      expect(logger.error).toHaveBeenLastCalledWith(expect.any(String), {
+        requestId: 10,
+        requestType,
+        reason: 'station_mismatch',
+        tableName: h.mismatchedStation,
+      });
+    },
+  );
+
+  it('rejects an existing table without station_id even when it is empty', async () => {
+    const { h, run } = fixture();
+    h.missingStationColumn = 'S2001_data_test';
+    h.tables.set(h.missingStationColumn, []);
+    await expect(run()).rejects.toMatchObject({ statusCode: 503 });
+    expect(h.deletes).toBe(0);
+    expect(h.receipts.size).toBe(0);
+    expect(logger.error).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reason: 'station_unavailable' }),
+    );
+  });
+
+  it('locks overlapping stations in a stable order regardless of request order and case', async () => {
+    const a = fixture(),
+      b = fixture();
+    await a.run({ measurementPoints: [{ pointCode: 'S2001' }, { pointCode: 'S2002' }] });
+    await b.run({ measurementPoints: [{ pointCode: 's2002' }, { pointCode: ' s2001 ' }] });
+    expect(a.h.locks).toEqual(b.h.locks);
+    expect(a.h.locks.map(([, mode]) => mode)).toEqual(['Shared', 'Exclusive', 'Exclusive']);
+    expect(a.h.locks[0][0]).toMatch(/^poms-measurement-cleanup:[a-f0-9]{64}$/);
+    expect(a.h.locks[1][0]).not.toBe(a.h.locks[2][0]);
+  });
+
+  it.each([
+    { detail: { number: 51000 }, reason: 'lock_unavailable' },
+    { detail: { code: 'ETIMEOUT' }, reason: 'timeout' },
+    { detail: { number: 99999 }, reason: 'cleanup_failed' },
+  ])('logs $reason without exposing raw driver errors', async ({ detail, reason }) => {
+    const { h, run } = fixture();
+    h.lockError = Object.assign(new Error('private driver data'), detail);
+    await expect(run()).rejects.toMatchObject({
+      code: 'MEASUREMENT_CLEANUP_FAILED',
+      statusCode: 503,
+      details: { retryable: true },
+    });
+    expect(logger.error).toHaveBeenLastCalledWith(
+      '[measurement-cleanup] Cleanup could not be confirmed',
+      {
+        requestId: 10,
+        requestType: 'ADD_MEASUREMENT_POINT',
+        reason,
+      },
+    );
+    expect(h.deletes).toBe(0);
+    expect(h.receipts.size).toBe(0);
+  });
 
   it('never clears ADD_PARAMETER, existing points, or retired points', async () => {
     const { h, run } = fixture();
