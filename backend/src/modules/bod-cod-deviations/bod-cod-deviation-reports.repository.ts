@@ -4,6 +4,7 @@ import {
 } from '../factory-profiles/factory-profile-mode';
 import type { Knex } from 'knex';
 import { db } from '../../config/database';
+import { loadInBatches } from '../../shared/utils/sql-batches';
 import {
   applyAssignedFactoryAccessFilter,
   factoryAccessReadTable,
@@ -1736,6 +1737,22 @@ async function listCurrentYearReportsForConnectedPoints(
   rows: FactoryTableRow[],
   year: number,
 ): Promise<LatestReportRow[]> {
+  const reports = await loadInBatches(rows, (batch) => listCurrentYearReportBatch(batch, year));
+  // A report can match different batches by ID and by legacy point code.
+  // The first report for each slot must still be the newest across all batches.
+  return reports.sort(
+    (a, b) =>
+      new Date(b.created_at).getTime() - new Date(a.created_at).getTime() ||
+      Number(b.report_id) - Number(a.report_id),
+  );
+}
+
+type DatedReportRow = LatestReportRow & { created_at: Date | string };
+
+async function listCurrentYearReportBatch(
+  rows: FactoryTableRow[],
+  year: number,
+): Promise<DatedReportRow[]> {
   const pointIds = rows
     .map((row) => row.connected_point_id)
     .filter((id): id is number | string => id !== null);
@@ -1744,7 +1761,7 @@ async function listCurrentYearReportsForConnectedPoints(
     .filter((code): code is string => Boolean(code));
   if (pointIds.length === 0 && pointCodes.length === 0) return [];
 
-  return db<LatestReportRow>('bod_cod_deviation_reports')
+  return db<DatedReportRow>('bod_cod_deviation_reports')
     .whereNull('deleted_at')
     .where('report_year', year)
     .where((builder) => {
@@ -1761,9 +1778,8 @@ async function listCurrentYearReportsForConnectedPoints(
       'id as report_id',
       'report_no',
       'status',
-    )
-    .orderBy('created_at', 'desc')
-    .orderBy('id', 'desc');
+      'created_at',
+    );
 }
 
 function toConnectedFactoryDTOs(
@@ -2013,28 +2029,27 @@ async function listStatusHistoryForReports(
 ): Promise<Map<number, BodCodStatusHistoryDTO[]>> {
   if (reportRows.length === 0) return new Map();
 
-  const rows = await db<ApprovalEventRow>('bod_cod_approval_events as e')
-    .leftJoin('users as u', 'u.id', 'e.actor_user_id')
-    .whereIn(
-      'e.report_id',
-      reportRows.map((row) => row.id),
-    )
-    .select(
-      'e.id',
-      'e.report_id',
-      'e.action',
-      'e.note',
-      'e.actor_user_id',
-      'u.username as actor_username',
-      'u.prename_th as actor_prename_th',
-      'u.first_name as actor_first_name',
-      'u.last_name as actor_last_name',
-      'e.created_at',
-    )
-    .orderBy('e.report_id', 'asc')
-    .orderBy('e.created_at', 'asc')
-    .orderBy('e.id', 'asc');
-
+  const reportIds = [...new Set(reportRows.map((row) => row.id))];
+  const rows = await loadInBatches(reportIds, (batch) =>
+    db<ApprovalEventRow>('bod_cod_approval_events as e')
+      .leftJoin('users as u', 'u.id', 'e.actor_user_id')
+      .whereIn('e.report_id', batch)
+      .select(
+        'e.id',
+        'e.report_id',
+        'e.action',
+        'e.note',
+        'e.actor_user_id',
+        'u.username as actor_username',
+        'u.prename_th as actor_prename_th',
+        'u.first_name as actor_first_name',
+        'u.last_name as actor_last_name',
+        'e.created_at',
+      )
+      .orderBy('e.report_id', 'asc')
+      .orderBy('e.created_at', 'asc')
+      .orderBy('e.id', 'asc'),
+  );
   return buildStatusHistoryByReportId(reportRows, rows, scope);
 }
 

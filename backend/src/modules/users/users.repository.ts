@@ -1,5 +1,6 @@
 import type { Knex } from 'knex';
 import { db } from '../../config/database';
+import { loadInBatches } from '../../shared/utils/sql-batches';
 import { ConflictError, NotFoundError } from '../../shared/errors/AppError';
 import { parseRegionalAccessJson, serializeRegionalAccess } from '../auth/regional-access';
 import type { PermissionMode } from '../auth/permissions';
@@ -144,10 +145,12 @@ export const usersRepository = {
     const userIds = ids.map((row: { id: number | string }) => Number(row.id));
     if (userIds.length === 0) return { rows: [], total };
 
-    const rows = await managedUsersWithJoins()
-      .whereIn('users.id', userIds)
-      .orderBy('users.id', 'desc')
-      .orderBy('roles.code', 'asc');
+    const rows = await loadInBatches(userIds, (batch) =>
+      managedUsersWithJoins()
+        .whereIn('users.id', batch)
+        .orderBy('users.id', 'desc')
+        .orderBy('roles.code', 'asc'),
+    );
 
     return { rows: toTableDTOs(rows), total };
   },
@@ -507,7 +510,9 @@ function buildManagedUsersBaseQuery(query: ListManagedUsersQuery): Knex.QueryBui
   return builder;
 }
 
-function managedUsersWithJoins(trx?: Knex.Transaction): Knex.QueryBuilder<ManagedUserJoinedRow[]> {
+function managedUsersWithJoins(
+  trx?: Knex.Transaction,
+): Knex.QueryBuilder<ManagedUserJoinedRow, ManagedUserJoinedRow[]> {
   return (trx ?? db)('users')
     .leftJoin('officer_profiles', 'officer_profiles.user_id', 'users.id')
     .leftJoin('user_roles', 'user_roles.user_id', 'users.id')

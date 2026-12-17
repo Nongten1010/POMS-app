@@ -13,6 +13,7 @@ import {
 } from '../alert-emails/alert-parameter-activations.repository';
 import { normalizeAlertActivationStationIdentity } from '../alert-emails/alert-parameter-activations';
 import { db } from '../../config/database';
+import { loadInBatches, sqlBatches } from '../../shared/utils/sql-batches';
 import { reclaimCanceledPointCode } from './reclaim-canceled-point-code';
 import { retireRequestDeviceConfigs } from '../device-connections/retire-request-device-configs';
 import { clearNewConnectionMeasurements } from './connection-measurement-cleanup';
@@ -90,8 +91,6 @@ import {
 } from './connection-requests.types';
 
 const FACTORY_TYPE_CODE_LENGTH = 5;
-// Each request can bind a factory ID, registration number and eligible ID (SQL Server limit: 2,100).
-const REQUEST_BATCH_SIZE = 500;
 const POINT_CODE_INITIAL_SEQUENCE = 2000;
 const POINT_CODE_MAX_SEQUENCE = 9999;
 const RESUBMITTED_FORM_HISTORY_NOTE = 'โรงงานแก้ไขข้อมูลและส่งแบบฟอร์มอีกครั้ง';
@@ -586,14 +585,16 @@ export const connectionRequestsRepository = {
     ];
     if (normalizedFactoryMasterIds.length === 0) return new Map();
 
-    const rows = await db<OpenEligibleFactoryAddRequestRow>('eligible_factory_add_requests')
-      .whereIn('factory_master_id', normalizedFactoryMasterIds)
-      .where('status', 'PENDING_REVIEW')
-      .where('is_open', true)
-      .whereNull('deleted_at')
-      .orderBy('submitted_at', 'desc')
-      .orderBy('id', 'desc')
-      .select('id', 'factory_master_id', 'submitted_at');
+    const rows = await loadInBatches(normalizedFactoryMasterIds, (batch) =>
+      db<OpenEligibleFactoryAddRequestRow>('eligible_factory_add_requests')
+        .whereIn('factory_master_id', batch)
+        .where('status', 'PENDING_REVIEW')
+        .where('is_open', true)
+        .whereNull('deleted_at')
+        .orderBy('submitted_at', 'desc')
+        .orderBy('id', 'desc')
+        .select('id', 'factory_master_id', 'submitted_at'),
+    );
 
     const requestsByFactoryMasterId = new Map<number, OperatorFactoryEligibilityRequestDTO>();
     rows.forEach((row) => {
@@ -826,7 +827,7 @@ export const connectionRequestsRepository = {
     requests: ConnectionRequestDTO[],
   ): Promise<Map<string, FactorySummaryDTO>> {
     const map = new Map<string, FactorySummaryDTO>();
-    for (const batch of requestBatches(requests)) {
+    for (const batch of sqlBatches(requests)) {
       const factoryIds = [...new Set(batch.map((request) => request.factoryId))];
       const registrationNos = [...new Set(batch.map((request) => request.factoryRegistrationNo))];
 
@@ -859,7 +860,7 @@ export const connectionRequestsRepository = {
     requests: ConnectionRequestDTO[],
   ): Promise<Map<string, string>> {
     const result = new Map<string, string>();
-    for (const batch of requestBatches(requests)) {
+    for (const batch of sqlBatches(requests)) {
       const factoryIds = [
         ...new Set(
           batch
@@ -911,11 +912,8 @@ export const connectionRequestsRepository = {
   async listRequestsForFactories(factoryIds: string[]): Promise<ConnectionRequestDTO[]> {
     if (factoryIds.length === 0) return [];
 
-    const rows = await db<ConnectionRequestRow>('cems_wpms_connection_requests')
+    const requests = db<ConnectionRequestRow>('cems_wpms_connection_requests')
       .whereNull('deleted_at')
-      .whereIn('factory_id', factoryIds)
-      .orderBy('updated_at', 'desc')
-      .orderBy('id', 'desc')
       .select(
         'id',
         'request_no',
@@ -956,7 +954,17 @@ export const connectionRequestsRepository = {
         'updated_at',
       );
 
-    return hydrateMany(rows);
+    const rows = await loadInBatches([...new Set(factoryIds)], (batch) =>
+      requests.clone().whereIn('factory_id', batch),
+    );
+    // Under case-insensitive collations, aliases in different batches can match the same request.
+    const unique = [...new Map(rows.map((row) => [row.id, row])).values()];
+    unique.sort(
+      (a, b) =>
+        new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime() ||
+        Number(b.id) - Number(a.id),
+    );
+    return hydrateMany(unique);
   },
 
   async listOfficerNotificationEmailsForFactories(
@@ -3397,18 +3405,8 @@ async function hydrate(
   return toConnectionRequestDTO(row, pointRows, historyRows, snapshotRow ?? null);
 }
 
-function* requestBatches<T>(requests: T[]): Generator<T[]> {
-  for (let offset = 0; offset < requests.length; offset += REQUEST_BATCH_SIZE) {
-    yield requests.slice(offset, offset + REQUEST_BATCH_SIZE);
-  }
-}
-
-async function hydrateMany(rows: ConnectionRequestRow[]): Promise<ConnectionRequestDTO[]> {
-  const requests: ConnectionRequestDTO[] = [];
-  for (const batch of requestBatches(rows)) {
-    requests.push(...(await hydrateRequestBatch(batch)));
-  }
-  return requests;
+function hydrateMany(rows: ConnectionRequestRow[]): Promise<ConnectionRequestDTO[]> {
+  return loadInBatches(rows, hydrateRequestBatch);
 }
 
 async function hydrateRequestBatch(rows: ConnectionRequestRow[]): Promise<ConnectionRequestDTO[]> {

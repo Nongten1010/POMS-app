@@ -1,5 +1,6 @@
 import type { Knex } from 'knex';
 import { db } from '../../config/database';
+import { loadInBatches } from '../../shared/utils/sql-batches';
 import {
   factoryProfileReadTable,
   isCanonicalFactoryProfilesEnabled,
@@ -1181,11 +1182,13 @@ async function hydrateMeasurementPoints(rows: EligibleFactoryDTO[]): Promise<Eli
     .filter((value): value is number => value !== null && value !== undefined);
   if (formIds.length === 0) return rows;
 
-  const pointRows = await db<EligibleFactoryMonitoringPointRow>('factory_monitoring_points')
-    .whereIn('form_id', Array.from(new Set(formIds)))
-    .whereNull('deleted_at')
-    .orderBy('form_id', 'asc')
-    .orderBy('id', 'asc');
+  const pointRows = await loadInBatches([...new Set(formIds)], (batch) =>
+    db<EligibleFactoryMonitoringPointRow>('factory_monitoring_points')
+      .whereIn('form_id', batch)
+      .whereNull('deleted_at')
+      .orderBy('form_id', 'asc')
+      .orderBy('id', 'asc'),
+  );
   const attachmentsByPointId = await loadMonitoringPointAttachmentDTOs(
     db,
     pointRows.map((point) => Number(point.id)),

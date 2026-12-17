@@ -12,7 +12,7 @@ jest.mock('../../src/config/env', () => ({
 }));
 
 jest.mock('../../src/config/factory-source-database', () => ({
-  factorySourceDb: jest.fn(),
+  factorySourceDb: Object.assign(jest.fn(), { raw: jest.fn() }),
   factorySourceTableName: jest.fn(() => 'dbo.fac_import'),
 }));
 

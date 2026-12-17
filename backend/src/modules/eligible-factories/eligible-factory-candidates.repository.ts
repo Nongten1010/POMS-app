@@ -1,4 +1,5 @@
 import type { Knex } from 'knex';
+import { loadInBatches, sqlBatches } from '../../shared/utils/sql-batches';
 import { logger } from '../../config/logger';
 import { env } from '../../config/env';
 import type { EligibleFactoryAccessContext } from './eligible-factories.access';
@@ -48,7 +49,7 @@ async function findExternalCandidateByRegistrationNo(
   const accessFilters = await resolveCandidateAccessFilters(access);
   if (accessFilters.denyAll) return null;
 
-  const columns = await availableFacImportColumns();
+  const { columns, keyQuery } = await facImportSchema();
   const registrationColumns = REGISTRATION_LOOKUP_COLUMNS.filter((column) =>
     columns.includes(column),
   );
@@ -56,7 +57,7 @@ async function findExternalCandidateByRegistrationNo(
 
   const rowQuery = buildFacImportBaseQuery();
   applyActiveFactoryFilter(rowQuery, columns);
-  applyCandidateAccessFilters(rowQuery, accessFilters);
+  applyCandidateAccessFilters(rowQuery, accessFilters, keyQuery);
   rowQuery.where(function exactRegistrationMatch() {
     registrationColumns.forEach((column, index) => {
       if (index === 0) {
@@ -103,20 +104,20 @@ async function listExternalCandidates(
   }
 
   const selectedRegistrationNumbers = await selectedFactoryRegistrationNumbers();
-  const columns = await availableFacImportColumns();
+  const { columns, keyQuery } = await facImportSchema();
   const baseQuery = buildFacImportBaseQuery();
   const page = query.page;
   const perPage = query.perPage;
   const isPaginated = page !== undefined && perPage !== undefined;
 
   const countQuery = baseQuery.clone();
-  applyCandidateFilters(countQuery, columns, selectedRegistrationNumbers);
-  applyCandidateAccessFilters(countQuery, accessFilters);
+  applyCandidateFilters(countQuery, columns, selectedRegistrationNumbers, keyQuery);
+  applyCandidateAccessFilters(countQuery, accessFilters, keyQuery);
   const total = await countCandidates(countQuery);
 
   const rowsQuery = baseQuery.clone();
-  applyCandidateFilters(rowsQuery, columns, selectedRegistrationNumbers);
-  applyCandidateAccessFilters(rowsQuery, accessFilters);
+  applyCandidateFilters(rowsQuery, columns, selectedRegistrationNumbers, keyQuery);
+  applyCandidateAccessFilters(rowsQuery, accessFilters, keyQuery);
   rowsQuery.select(columns);
   const orderByColumn = firstAvailableColumn(columns, ['FACREG', 'FID', 'DISPFACREG']);
   if (orderByColumn) {
@@ -187,12 +188,12 @@ async function loadAdministrativeAreaNamesByCode(
   if (provinceCodes.length === 0) return new Map();
 
   try {
-    const lookupRows = await factorySourceDb<AdministrativeAreaRow>(
-      `${env.FACTORY_DB_SCHEMA}.TUMBOL`,
-    )
-      .whereIn('PROV', provinceCodes)
-      .timeout(EXTERNAL_QUERY_TIMEOUT_MS)
-      .select('PROV', 'AMP', 'TUMBOL', 'TUMNAME', 'AMPNAME');
+    const lookupRows = await loadInBatches(provinceCodes, (batch) =>
+      factorySourceDb<AdministrativeAreaRow>(`${env.FACTORY_DB_SCHEMA}.TUMBOL`)
+        .whereIn('PROV', batch)
+        .timeout(EXTERNAL_QUERY_TIMEOUT_MS)
+        .select('PROV', 'AMP', 'TUMBOL', 'TUMNAME', 'AMPNAME'),
+    );
 
     const result = new Map<string, AdministrativeAreaNames>();
     for (const row of lookupRows) {
@@ -213,9 +214,15 @@ function applyCandidateFilters(
   query: Knex.QueryBuilder<FacImportRow, unknown>,
   columns: Array<keyof FacImportRow>,
   selectedRegistrationNumbers: Set<string>,
+  keyQuery: (keys: string[]) => Knex.Raw,
 ): void {
   applyActiveFactoryFilter(query, columns);
-  applySelectedFactoryExclusion(query, columns, selectedRegistrationNumbers);
+  if (columns.includes('DISPFACREG') && selectedRegistrationNumbers.size > 0) {
+    query.with('selected_keys', keyQuery([...selectedRegistrationNumbers]));
+    query.whereNotIn('DISPFACREG', function () {
+      this.select('lookup_id').from('selected_keys');
+    });
+  }
 }
 
 function applyActiveFactoryFilter(
@@ -224,16 +231,6 @@ function applyActiveFactoryFilter(
 ): void {
   if (columns.includes('FFLAG')) {
     query.whereIn('FFLAG', CANDIDATE_FACTORY_FLAGS);
-  }
-}
-
-function applySelectedFactoryExclusion(
-  query: Knex.QueryBuilder<FacImportRow, unknown>,
-  columns: Array<keyof FacImportRow>,
-  selectedRegistrationNumbers: Set<string>,
-): void {
-  if (columns.includes('DISPFACREG') && selectedRegistrationNumbers.size > 0) {
-    query.whereNotIn('DISPFACREG', [...selectedRegistrationNumbers]);
   }
 }
 
@@ -257,13 +254,15 @@ async function loadIndustrialEstateNamesByCode(rows: FacImportRow[]): Promise<Ma
   if (codes.length === 0) return new Map();
 
   try {
-    const lookupRows = await factorySourceDb<{
-      COLONY_INDUST_CODE: string | null;
-      COLONY_INDUST_DESC: string | null;
-    }>(`${env.FACTORY_DB_SCHEMA}.FAC_COLONY_INDUST`)
-      .whereIn('COLONY_INDUST_CODE', codes)
-      .timeout(EXTERNAL_QUERY_TIMEOUT_MS)
-      .select('COLONY_INDUST_CODE', 'COLONY_INDUST_DESC');
+    const lookupRows = await loadInBatches(codes, (batch) =>
+      factorySourceDb<{
+        COLONY_INDUST_CODE: string | null;
+        COLONY_INDUST_DESC: string | null;
+      }>(`${env.FACTORY_DB_SCHEMA}.FAC_COLONY_INDUST`)
+        .whereIn('COLONY_INDUST_CODE', batch)
+        .timeout(EXTERNAL_QUERY_TIMEOUT_MS)
+        .select('COLONY_INDUST_CODE', 'COLONY_INDUST_DESC'),
+    );
 
     return new Map(
       lookupRows
@@ -285,7 +284,7 @@ async function loadProductionCapacitiesByFid(rows: FacImportRow[]): Promise<Map<
     if (fids.length > BULK_LOOKUP_THRESHOLD) {
       productionRows = await loadActiveFactoryProductionCapacities();
     } else {
-      for (const fidChunk of chunks(fids, 1000)) {
+      for (const fidChunk of sqlBatches(fids)) {
         const chunkRows = await factorySourceDb<ProductionCapacityRow>(
           `${env.FACTORY_DB_SCHEMA}.FAC_PROD as fp`,
         )
@@ -324,7 +323,7 @@ async function loadFactoryClassCodesByFid(rows: FacImportRow[]): Promise<Map<str
     if (fids.length > BULK_LOOKUP_THRESHOLD) {
       classRows = await loadActiveFactoryClassCodes();
     } else {
-      for (const fidChunk of chunks(fids, 1000)) {
+      for (const fidChunk of sqlBatches(fids)) {
         const chunkRows = await factorySourceDb<FactoryClassRow>(
           `${env.FACTORY_DB_SCHEMA}.FACCLASS`,
         )
@@ -433,14 +432,6 @@ function formatProductionCapacity(row: ProductionCapacityRow): string | null {
   return parts.length > 0 ? parts.join(' ') : null;
 }
 
-function chunks<T>(values: T[], size: number): T[][] {
-  const result: T[][] = [];
-  for (let index = 0; index < values.length; index += size) {
-    result.push(values.slice(index, index + size));
-  }
-  return result;
-}
-
 function excludeSelectedCandidates(
   candidates: EligibleFactoryCandidateDTO[],
   selectedRegistrationNumbers: Set<string>,
@@ -456,16 +447,47 @@ function buildFacImportBaseQuery(): Knex.QueryBuilder<FacImportRow, FacImportRow
   return factorySourceDb<FacImportRow>(factorySourceTableName());
 }
 
-async function availableFacImportColumns(): Promise<Array<keyof FacImportRow>> {
+async function facImportSchema() {
   const requestedColumns = facImportColumns();
-  const rows = await factorySourceDb<{ COLUMN_NAME: string }>('INFORMATION_SCHEMA.COLUMNS')
+  type Column = { COLUMN_NAME: string; compatibility_level: number };
+  const compatibility = factorySourceDb.raw(
+    '(SELECT compatibility_level FROM sys.databases WHERE database_id = DB_ID()) AS compatibility_level',
+  );
+  const rows = await factorySourceDb<Column>('INFORMATION_SCHEMA.COLUMNS')
     .where('TABLE_SCHEMA', env.FACTORY_DB_SCHEMA)
     .where('TABLE_NAME', env.FACTORY_DB_TABLE)
     .whereIn('COLUMN_NAME', requestedColumns)
-    .select('COLUMN_NAME');
+    .select<Column[]>('COLUMN_NAME', compatibility);
 
   const availableColumns = new Set(rows.map((row) => row.COLUMN_NAME));
-  return requestedColumns.filter((column) => availableColumns.has(column));
+  const columns = requestedColumns.filter((column) => availableColumns.has(column));
+  return { columns, keyQuery: rows[0]?.compatibility_level >= 130 ? jsonKeys : xmlKeys };
+}
+
+// Keep each whole set in one binding so COUNT and pagination see exactly the same filters.
+function jsonKeys(keys: string[]): Knex.Raw {
+  return factorySourceDb.raw(
+    "SELECT lookup_id FROM OPENJSON(?) WITH (lookup_id nvarchar(4000) '$')",
+    [JSON.stringify(keys)],
+  );
+}
+
+// Older Fac60k databases may not support OPENJSON. Bind the XML as data, too.
+function xmlKeys(keys: string[]): Knex.Raw {
+  const items = keys.map((key) => {
+    const escaped = key
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('\r', '&#13;');
+    return `<k>${escaped}</k>`;
+  });
+  return factorySourceDb.raw(
+    `SELECT item.value('(text())[1]', 'nvarchar(4000)') AS lookup_id
+       FROM (SELECT CONVERT(xml, ?, 1) AS doc) AS payload
+       CROSS APPLY payload.doc.nodes('/keys/k') AS items(item)`,
+    [`<keys>${items.join('')}</keys>`],
+  );
 }
 
 function firstAvailableColumn(

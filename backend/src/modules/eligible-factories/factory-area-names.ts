@@ -1,3 +1,4 @@
+import { loadInBatches, sqlBatches } from '../../shared/utils/sql-batches';
 import { env } from '../../config/env';
 import { factorySourceDb, factorySourceTableName } from '../../config/factory-source-database';
 import { AppError, BadRequestError } from '../../shared/errors/AppError';
@@ -49,7 +50,6 @@ interface Context {
 }
 
 const LOOKUP_TIMEOUT_MS = 15000;
-const CHUNK_SIZE = 500;
 
 /** Human-readable administrative fields only. Machine codes remain unchanged. */
 export async function normalizeFactoryAreaNamesForWrite<T extends FactoryAreaNamesInput>(
@@ -80,8 +80,7 @@ async function normalize<T extends FactoryAreaNamesInput>(
     });
     const keys = [...new Set(missing.flatMap(identityKeys))];
     const sources: Source[] = [];
-    for (let offset = 0; offset < keys.length; offset += CHUNK_SIZE) {
-      const chunk = keys.slice(offset, offset + CHUNK_SIZE);
+    for (const chunk of sqlBatches(keys)) {
       sources.push(
         ...(await factorySourceDb<Source>(factorySourceTableName())
           .where((builder) =>
@@ -109,12 +108,7 @@ async function normalize<T extends FactoryAreaNamesInput>(
         [...contexts.values()].map((x) => x.province).filter((x): x is string => x != null),
       ),
     ];
-    const areas: Area[] = provinces.length
-      ? await factorySourceDb<Area>(`${env.FACTORY_DB_SCHEMA}.TUMBOL`)
-          .whereIn('PROV', provinces)
-          .timeout(LOOKUP_TIMEOUT_MS)
-          .select('PROV', 'AMP', 'TUMBOL', 'AMPNAME', 'TUMNAME')
-      : [];
+    const areas = await loadAreas({ PROV: provinces });
     return rows.map((row) => {
       const context = contexts.get(row);
       if (!context) return row;
@@ -146,6 +140,33 @@ async function normalize<T extends FactoryAreaNamesInput>(
       );
     return rows.map((row) => (needsNames(row) ? suppressNames(row) : row));
   }
+}
+
+type AreaFilters = Partial<Record<keyof Area, string[]>>;
+
+// The five OR filters share one parameter budget. Combine all matches before
+// deciding whether a name is unambiguous, even when it occurs in multiple batches.
+function loadAreas(filters: AreaFilters): Promise<Area[]> {
+  const keys = Object.entries(filters).flatMap(([column, values]) =>
+    values.map((value) => ({ column, value })),
+  );
+  return loadInBatches(keys, (batch) => {
+    const grouped = new Map<string, string[]>();
+    for (const { column, value } of batch) {
+      if (!grouped.has(column)) grouped.set(column, []);
+      grouped.get(column)?.push(value);
+    }
+    const query = factorySourceDb<Area>(`${env.FACTORY_DB_SCHEMA}.TUMBOL`);
+    if (grouped.size === 1) {
+      const [[column, values]] = grouped;
+      query.whereIn(column, values);
+    } else {
+      query.where((builder) => {
+        for (const [column, values] of grouped) builder.orWhereIn(column, values);
+      });
+    }
+    return query.timeout(LOOKUP_TIMEOUT_MS).select('PROV', 'AMP', 'TUMBOL', 'AMPNAME', 'TUMNAME');
+  });
 }
 
 type NameField = 'provinceName' | 'districtName' | 'subdistrictName';
@@ -193,21 +214,20 @@ async function enrichBlankNames<T extends FactoryAreaNamesInput>(
       ...new Set(pending.map((x) => x.context.province).filter((x): x is string => x != null)),
     ];
     const unknown = pending.filter((x) => x.context.province == null);
-    const query = factorySourceDb<Area>(`${env.FACTORY_DB_SCHEMA}.TUMBOL`);
-    if (!unknown.length) query.whereIn('PROV', provinces);
-    else {
+    const filters: AreaFilters = { PROV: provinces };
+    if (unknown.length) {
       const names = unknown.map((x) =>
         readableFactoryAddressAreaNames(x.row.address, x.row.provinceName),
       );
-      const districts = [...new Set(unknown.flatMap((x) => x.context.districts))];
-      const subdistricts = [...new Set(unknown.flatMap((x) => x.context.subdistricts))];
-      const districtNames = [
+      filters.AMP = [...new Set(unknown.flatMap((x) => x.context.districts))];
+      filters.TUMBOL = [...new Set(unknown.flatMap((x) => x.context.subdistricts))];
+      filters.AMPNAME = [
         ...new Set([
           ...names.flatMap((x) => x.district),
           ...unknown.map((x) => x.row.districtName?.trim()).filter((x): x is string => Boolean(x)),
         ]),
       ];
-      const subdistrictNames = [
+      filters.TUMNAME = [
         ...new Set([
           ...names.flatMap((x) => x.subdistrict),
           ...unknown
@@ -215,17 +235,8 @@ async function enrichBlankNames<T extends FactoryAreaNamesInput>(
             .filter((x): x is string => Boolean(x)),
         ]),
       ];
-      query.where((builder) => {
-        if (provinces.length) builder.orWhereIn('PROV', provinces);
-        if (districts.length) builder.orWhereIn('AMP', districts);
-        if (subdistricts.length) builder.orWhereIn('TUMBOL', subdistricts);
-        if (districtNames.length) builder.orWhereIn('AMPNAME', districtNames);
-        if (subdistrictNames.length) builder.orWhereIn('TUMNAME', subdistrictNames);
-      });
     }
-    const areas = await query
-      .timeout(LOOKUP_TIMEOUT_MS)
-      .select('PROV', 'AMP', 'TUMBOL', 'AMPNAME', 'TUMNAME');
+    const areas = await loadAreas(filters);
     for (const { row, index, context } of pending) {
       const matches = areas.filter(
         (area) =>

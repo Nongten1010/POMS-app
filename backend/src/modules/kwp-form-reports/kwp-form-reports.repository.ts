@@ -5,6 +5,7 @@ import {
   joinKwpSubmissionFactoryProfile,
 } from '../../shared/utils/kwp-factory-location-query';
 import { db } from '../../config/database';
+import { loadInBatches } from '../../shared/utils/sql-batches';
 import {
   applyAssignedFactoryAccessFilter,
   factoryAccessReadTable,
@@ -362,9 +363,8 @@ async function listStatusHistoryForSubmissions(
 ): Promise<Map<number, KwpFormStatusHistoryDTO[]>> {
   if (submissionIds.length === 0) return new Map();
 
-  const rows = await db<StatusHistoryRow>('kwp_form_status_history as h')
+  const history = db<StatusHistoryRow>('kwp_form_status_history as h')
     .leftJoin('users as u', 'u.id', 'h.changed_by')
-    .whereIn('h.submission_id', submissionIds)
     .select(
       'h.id',
       'h.submission_id',
@@ -379,6 +379,9 @@ async function listStatusHistoryForSubmissions(
     )
     .orderBy('h.changed_at', 'asc')
     .orderBy('h.id', 'asc');
+  const rows = await loadInBatches([...new Set(submissionIds)], (batch) =>
+    history.clone().whereIn('h.submission_id', batch),
+  );
 
   return rows.reduce((map, row) => {
     const submissionId = Number(row.submission_id);

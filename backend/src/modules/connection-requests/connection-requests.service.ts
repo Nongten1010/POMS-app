@@ -1,6 +1,7 @@
 import { resolveMeasurementParameterFamily } from '../parameter-values/measurement-parameter-columns';
 import { readMeasurementMinutes } from '../parameter-values/measurement-minutes';
 import { isExcludedMonitoringPointStatus } from '../poms-factories/connected-point-visibility';
+import { loadInBatches } from '../../shared/utils/sql-batches';
 import { deriveCurrentParameterDetails } from '../../shared/utils/current-parameter-details';
 import {
   approvedParameterLabel,
@@ -444,18 +445,10 @@ export const connectionRequestsService = {
     );
     const accessibleFactories = result.data;
     const factoryIdByLookupKey = buildEligibleFactoryLookupKeyMap(accessibleFactories);
-    const connectedPoints: CurrentFactoryMeasurementPointDTO[] = [];
     const eligibleFactoryIds = accessibleFactories.map((factory) => factory.id);
-    // Current POMS rows are linked by eligible id. Bound each query below MSSQL's
-    // 2,100-parameter limit without multiplying bindings by registration aliases.
-    for (let offset = 0; offset < eligibleFactoryIds.length; offset += 1000) {
-      connectedPoints.push(
-        ...(await connectionRequestsRepository.listConnectedMeasurementPointsForFactories(
-          [],
-          eligibleFactoryIds.slice(offset, offset + 1000),
-        )),
-      );
-    }
+    const connectedPoints = await loadInBatches(eligibleFactoryIds, (batch) =>
+      connectionRequestsRepository.listConnectedMeasurementPointsForFactories([], batch),
+    );
     const measurementPointsByFactory = mapConnectedMeasurementPointsToDashboardFactories(
       connectedPoints,
       factoryIdByLookupKey,
@@ -3004,25 +2997,19 @@ function buildEligibleFactoryIdMap(factories: FactorySummaryDTO[]): Map<number, 
 async function listCurrentPointsForOperatorFactories(
   factories: FactorySummaryDTO[],
 ): Promise<CurrentFactoryMeasurementPointDTO[]> {
-  const points: CurrentFactoryMeasurementPointDTO[] = [];
-  // Match authorized eligible ids first. Legacy summaries without an eligible id
-  // need at most three aliases each, so 500 factories stay below 2,100 bindings.
-  for (let offset = 0; offset < factories.length; offset += 500) {
-    const batch = factories.slice(offset, offset + 500);
+  // Legacy summaries without an eligible ID can require three aliases per factory.
+  return loadInBatches(factories, (batch) => {
     const eligibleIds = [...buildEligibleFactoryIdMap(batch).keys()];
     const legacyKeys = [
       ...buildFactoryLookupKeyMap(
         batch.filter((factory) => factory.eligibleFactoryId == null),
       ).keys(),
     ];
-    points.push(
-      ...(await connectionRequestsRepository.listConnectedMeasurementPointsForFactories(
-        legacyKeys,
-        eligibleIds,
-      )),
+    return connectionRequestsRepository.listConnectedMeasurementPointsForFactories(
+      legacyKeys,
+      eligibleIds,
     );
-  }
-  return points;
+  });
 }
 
 const parameterUnitLabels: Record<string, string> = {

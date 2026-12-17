@@ -264,7 +264,8 @@ describe('saved factory status across master data and connection menus', () => {
       scope: 'ALL',
     });
     expect(result.data).toHaveLength(2101);
-    expect(pointQueries.map((bindings) => bindings.length)).toEqual([1000, 1000, 101]);
+    expect(pointQueries.map((bindings) => bindings.length)).toEqual([500, 500, 500, 500, 101]);
+    expect(pointQueries.flat()).toEqual(factories.map((factory) => factory.id));
   });
 
   it('does not query connected points when the accessible list is empty', async () => {

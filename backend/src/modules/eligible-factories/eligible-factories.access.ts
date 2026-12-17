@@ -272,6 +272,7 @@ export function applySelectedFactoryAccessFilters(
 export function applyCandidateAccessFilters(
   query: Knex.QueryBuilder,
   filters: CandidateAccessFilters,
+  keyQuery: (keys: string[]) => Knex.Raw,
 ): void {
   if (filters.denyAll) {
     query.whereRaw('1 = 0');
@@ -285,10 +286,11 @@ export function applyCandidateAccessFilters(
     query.whereIn('COLONY_INDUST_CODE', filters.estateCodes);
   }
   if (filters.assignedFactoryIdentifiers.length > 0) {
+    query.with('assigned_keys', keyQuery(filters.assignedFactoryIdentifiers));
+    const assigned = (builder: Knex.QueryBuilder) =>
+      builder.select('lookup_id').from('assigned_keys');
     query.where(function assignedFactoryScope() {
-      this.whereIn('FID', filters.assignedFactoryIdentifiers)
-        .orWhereIn('FACREG', filters.assignedFactoryIdentifiers)
-        .orWhereIn('DISPFACREG', filters.assignedFactoryIdentifiers);
+      this.whereIn('FID', assigned).orWhereIn('FACREG', assigned).orWhereIn('DISPFACREG', assigned);
     });
   }
   if (filters.requireFactoryType88) {
