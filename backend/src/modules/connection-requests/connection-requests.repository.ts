@@ -90,6 +90,8 @@ import {
 } from './connection-requests.types';
 
 const FACTORY_TYPE_CODE_LENGTH = 5;
+// Each request can bind a factory ID, registration number and eligible ID (SQL Server limit: 2,100).
+const REQUEST_BATCH_SIZE = 500;
 const POINT_CODE_INITIAL_SEQUENCE = 2000;
 const POINT_CODE_MAX_SEQUENCE = 9999;
 const RESUBMITTED_FORM_HISTORY_NOTE = 'โรงงานแก้ไขข้อมูลและส่งแบบฟอร์มอีกครั้ง';
@@ -823,84 +825,86 @@ export const connectionRequestsRepository = {
   async findFactorySummariesForRequests(
     requests: ConnectionRequestDTO[],
   ): Promise<Map<string, FactorySummaryDTO>> {
-    const factoryIds = [...new Set(requests.map((request) => request.factoryId))];
-    const registrationNos = [...new Set(requests.map((request) => request.factoryRegistrationNo))];
-
-    if (factoryIds.length === 0 && registrationNos.length === 0) return new Map();
-
-    const rows = await db<FactoryRow>(factoryAccessReadTable('f'))
-      .leftJoin('provinces as p', 'p.id', 'f.province_id')
-      .whereNull('f.deleted_at')
-      .where((builder) => {
-        if (factoryIds.length > 0) builder.whereIn('f.fid', factoryIds);
-        if (registrationNos.length > 0) builder.orWhereIn('f.code', registrationNos);
-      })
-      .select(
-        'f.id',
-        'f.fid',
-        'f.code',
-        'f.name',
-        'f.system_detail',
-        'f.is_active',
-        'p.name_th as province_name',
-      );
-
     const map = new Map<string, FactorySummaryDTO>();
-    rows.forEach((row) => {
-      const dto = toFactorySummaryDTO(row);
-      map.set(row.fid, dto);
-      map.set(row.code, dto);
-    });
+    for (const batch of requestBatches(requests)) {
+      const factoryIds = [...new Set(batch.map((request) => request.factoryId))];
+      const registrationNos = [...new Set(batch.map((request) => request.factoryRegistrationNo))];
+
+      const rows = await db<FactoryRow>(factoryAccessReadTable('f'))
+        .leftJoin('provinces as p', 'p.id', 'f.province_id')
+        .whereNull('f.deleted_at')
+        .where((builder) => {
+          builder.whereIn('f.fid', factoryIds).orWhereIn('f.code', registrationNos);
+        })
+        .select(
+          'f.id',
+          'f.fid',
+          'f.code',
+          'f.name',
+          'f.system_detail',
+          'f.is_active',
+          'p.name_th as province_name',
+        );
+
+      for (const row of rows) {
+        const dto = toFactorySummaryDTO(row);
+        map.set(row.fid, dto);
+        map.set(row.code, dto);
+      }
+    }
     return map;
   },
 
   async findCurrentPomsFactoryNamesForRequests(
     requests: ConnectionRequestDTO[],
   ): Promise<Map<string, string>> {
-    const factoryIds = [
-      ...new Set(
-        requests
-          .flatMap((request) => [request.factoryId, request.factoryRegistrationNo])
-          .filter((factoryId) => factoryId.trim().length > 0),
-      ),
-    ];
-    const eligibleFactoryIds = [
-      ...new Set(
-        requests
-          .map((request) => request.eligibleFactoryId)
-          .filter((id): id is number => id !== null && Number.isInteger(id)),
-      ),
-    ];
-    if (factoryIds.length === 0 && eligibleFactoryIds.length === 0) return new Map();
-
-    const rows = await buildCurrentPomsFactoryNamesQuery(factoryIds, eligibleFactoryIds);
-    const namesByFactoryId = new Map<string, string>();
-    const namesByEligibleFactoryId = new Map<number, string>();
-    rows.forEach((row) => {
-      const factoryName = row.factory_name.trim();
-      if (!factoryName) return;
-      if (!namesByFactoryId.has(row.factory_id)) {
-        namesByFactoryId.set(row.factory_id, factoryName);
-      }
-      const eligibleFactoryId = toNullableNumber(row.eligible_factory_id);
-      if (eligibleFactoryId !== null && !namesByEligibleFactoryId.has(eligibleFactoryId)) {
-        namesByEligibleFactoryId.set(eligibleFactoryId, factoryName);
-      }
-    });
-
     const result = new Map<string, string>();
-    requests.forEach((request) => {
-      const eligibleFactoryId = request.eligibleFactoryId;
-      const currentName =
-        (typeof eligibleFactoryId === 'number'
-          ? namesByEligibleFactoryId.get(eligibleFactoryId)
-          : undefined) ??
-        namesByFactoryId.get(request.factoryId) ??
-        namesByFactoryId.get(request.factoryRegistrationNo);
-      if (!currentName) return;
-      result.set(request.factoryId, currentName);
-      result.set(request.factoryRegistrationNo, currentName);
-    });
+    for (const batch of requestBatches(requests)) {
+      const factoryIds = [
+        ...new Set(
+          batch
+            .flatMap((request) => [request.factoryId, request.factoryRegistrationNo])
+            .filter((factoryId) => factoryId.trim().length > 0),
+        ),
+      ];
+      const eligibleFactoryIds = [
+        ...new Set(
+          batch
+            .map((request) => request.eligibleFactoryId)
+            .filter((id): id is number => id !== null && Number.isInteger(id)),
+        ),
+      ];
+      if (factoryIds.length === 0 && eligibleFactoryIds.length === 0) continue;
+
+      const rows = await buildCurrentPomsFactoryNamesQuery(factoryIds, eligibleFactoryIds);
+      // Resolve aliases within this batch so a partial match cannot shadow a newer name in another batch.
+      const namesByFactoryId = new Map<string, string>();
+      const namesByEligibleFactoryId = new Map<number, string>();
+      rows.forEach((row) => {
+        const factoryName = row.factory_name.trim();
+        if (!factoryName) return;
+        if (!namesByFactoryId.has(row.factory_id)) {
+          namesByFactoryId.set(row.factory_id, factoryName);
+        }
+        const eligibleFactoryId = toNullableNumber(row.eligible_factory_id);
+        if (eligibleFactoryId !== null && !namesByEligibleFactoryId.has(eligibleFactoryId)) {
+          namesByEligibleFactoryId.set(eligibleFactoryId, factoryName);
+        }
+      });
+
+      batch.forEach((request) => {
+        const eligibleFactoryId = request.eligibleFactoryId;
+        const currentName =
+          (typeof eligibleFactoryId === 'number'
+            ? namesByEligibleFactoryId.get(eligibleFactoryId)
+            : undefined) ??
+          namesByFactoryId.get(request.factoryId) ??
+          namesByFactoryId.get(request.factoryRegistrationNo);
+        if (!currentName) return;
+        result.set(request.factoryId, currentName);
+        result.set(request.factoryRegistrationNo, currentName);
+      });
+    }
     return result;
   },
 
@@ -3393,9 +3397,21 @@ async function hydrate(
   return toConnectionRequestDTO(row, pointRows, historyRows, snapshotRow ?? null);
 }
 
-async function hydrateMany(rows: ConnectionRequestRow[]): Promise<ConnectionRequestDTO[]> {
-  if (rows.length === 0) return [];
+function* requestBatches<T>(requests: T[]): Generator<T[]> {
+  for (let offset = 0; offset < requests.length; offset += REQUEST_BATCH_SIZE) {
+    yield requests.slice(offset, offset + REQUEST_BATCH_SIZE);
+  }
+}
 
+async function hydrateMany(rows: ConnectionRequestRow[]): Promise<ConnectionRequestDTO[]> {
+  const requests: ConnectionRequestDTO[] = [];
+  for (const batch of requestBatches(rows)) {
+    requests.push(...(await hydrateRequestBatch(batch)));
+  }
+  return requests;
+}
+
+async function hydrateRequestBatch(rows: ConnectionRequestRow[]): Promise<ConnectionRequestDTO[]> {
   const requestIds = rows.map((row) => Number(row.id));
   const [pointRows, historyRows, snapshotRows] = await Promise.all([
     db<MeasurementPointRow>('cems_wpms_measurement_points')
