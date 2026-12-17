@@ -1910,6 +1910,32 @@ describe('POMS OpenAPI contract', () => {
     }
   });
 
+  it('documents BOD/COD device precision on submission, resubmission and detail', () => {
+    const document = asObject(pomsOpenApiDocument, 'document');
+    const schemas = asObject(asObject(document.components, 'components').schemas, 'schemas');
+    for (const name of ['BodCodReportRequest', 'BodCodReportResubmissionRequest']) {
+      const properties = asObject(asObject(schemas[name], name).properties, 'properties');
+      expect(properties.measurements).toMatchObject({
+        items: {
+          properties: {
+            deviceValueMgL: { oneOf: [{ type: 'number' }, { type: 'string', example: '4.0' }] },
+            deviceValueMgLText: { type: 'string', maxLength: 32 },
+          },
+        },
+      });
+    }
+    expect(schemas.BodCodReportData).toMatchObject({
+      properties: { measurements: { items: { $ref: '#/components/schemas/BodCodMeasurement' } } },
+    });
+    expect(schemas.BodCodMeasurement).toMatchObject({
+      required: expect.arrayContaining(['deviceValueMgL', 'deviceValueMgLText']),
+      properties: {
+        deviceValueMgL: { type: 'number', example: 4 },
+        deviceValueMgLText: { type: 'string', example: '4.0' },
+      },
+    });
+  });
+
   it('publishes the server-owned annual sequence and explicit cancellation contract', () => {
     const document = asObject(pomsOpenApiDocument, 'document');
     const schemas = asObject(asObject(document.components, 'components').schemas, 'schemas');

@@ -23,6 +23,34 @@ const timeOfDay = z.string().regex(/^\d{2}:\d{2}$/, 'Expected time format HH:mm'
 const decimalValue = z.coerce.number().finite();
 const nullableDecimalValue = z.coerce.number().finite().nullable().optional();
 
+// DECIMAL(12,3) represents up to nine integer digits. Extra trailing zeros are display-only.
+export const deviceValueTextPattern = /^[+-]?\d{1,9}(?:\.\d{1,3}0*)?$/;
+export const deviceValueTextMaxLength = 32;
+const deviceValueText = z
+  .string()
+  .trim()
+  .max(deviceValueTextMaxLength)
+  .regex(deviceValueTextPattern);
+
+// JSON.parse normally discards trailing zeros before Zod sees the request.
+export function preserveDeviceValuePrecision(
+  key: string,
+  value: unknown,
+  context?: { source?: string },
+): unknown {
+  const source = context?.source;
+  if (
+    key === 'deviceValueMgL' &&
+    typeof value === 'number' &&
+    source &&
+    source !== String(value) &&
+    deviceValueTextPattern.test(source)
+  ) {
+    return source;
+  }
+  return value;
+}
+
 export const listBodCodDeviationReportsQuerySchema = z
   .object({
     status: z.preprocess(
@@ -44,11 +72,24 @@ const bodCodDeviationMeasurementSchema = z
   .object({
     sampleDate: isoDate,
     sampleTime: timeOfDay,
-    deviceValueMgL: decimalValue,
+    deviceValueMgL: z.union([z.number().finite(), deviceValueText]),
+    deviceValueMgLText: deviceValueText.optional(),
     labValueMgL: decimalValue,
     standardDeviationMgL: nullableDecimalValue,
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ deviceValueMgL, deviceValueMgLText }) =>
+      deviceValueMgLText === undefined || Number(deviceValueMgLText) === Number(deviceValueMgL),
+    { path: ['deviceValueMgLText'], message: 'deviceValueMgLText must match deviceValueMgL' },
+  )
+  .transform((measurement) => ({
+    ...measurement,
+    deviceValueMgL: Number(measurement.deviceValueMgL),
+    deviceValueMgLText:
+      measurement.deviceValueMgLText ??
+      (typeof measurement.deviceValueMgL === 'string' ? measurement.deviceValueMgL : undefined),
+  }));
 
 const bodCodDeviationAttachmentSchema = z
   .object({

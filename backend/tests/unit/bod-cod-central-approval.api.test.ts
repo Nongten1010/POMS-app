@@ -4,6 +4,7 @@ import request from 'supertest';
 import { db } from '../../src/config/database';
 import { env } from '../../src/config/env';
 import { up as alignOpenApprovalTracks } from '../../src/db/migrations/0162_align_open_bod_cod_central_approval_tracks';
+import { up as addDeviceValueText } from '../../src/db/migrations/0165_preserve_bod_cod_device_value_text';
 import type { PermissionScopeDetails } from '../../src/modules/auth/permissions';
 import { bodCodDeviationReportsRoutes } from '../../src/modules/bod-cod-deviations/bod-cod-deviation-reports.routes';
 import { errorHandler } from '../../src/shared/middlewares/errorHandler';
@@ -117,7 +118,6 @@ beforeEach(async () => {
       'sample_time',
       'device_value_mg_l',
       'lab_value_mg_l',
-      'deviation_value_mg_l',
       'standard_deviation_mg_l',
       'is_within_standard',
       'sort_order',
@@ -178,6 +178,11 @@ beforeEach(async () => {
     user_juristics: ['user_id', 'juristic_id', 'revoked_at'],
   });
 
+  await addDeviceValueText(db);
+  fixture.execute(
+    'ALTER TABLE bod_cod_deviation_measurements ADD deviation_value_mg_l AS (device_value_mg_l - lab_value_mg_l)',
+  );
+
   jest
     .useFakeTimers({
       doNotFake: [
@@ -201,6 +206,55 @@ afterEach(() => {
 
 describe('BOD/COD central approval over HTTP', () => {
   it.each(['BOD', 'COD'])(
+    'preserves %s device precision on create, detail and full resubmission',
+    async (parameter) => {
+      const payload = reportPayload(central, parameter);
+      const sample = { ...payload.measurements[0], labValueMgL: 1.5, standardDeviationMgL: 7 };
+      const readings = ['4', '4.0', '4.00', '4.50', '0.0', '4.1250'];
+      const created = await request(app)
+        .post(endpoint)
+        .auth(tokenFor(actor.operator), { type: 'bearer' })
+        .send({
+          ...payload,
+          measurements: readings.map((deviceValueMgL) => ({ ...sample, deviceValueMgL })),
+        })
+        .expect(201);
+      const id = Number(created.body.data.id);
+      const detail = await reportDetail(id, actor.centralOfficer).expect(200);
+      expect(detail.body.data.measurements).toMatchObject(
+        readings.map((text) => ({
+          deviceValueMgL: Number(text),
+          deviceValueMgLText: text,
+          labValueMgL: 1.5,
+          deviationValueMgL: Number(text) - 1.5,
+          isWithinStandard: true,
+        })),
+      );
+
+      await workflowAction(id, actor.centralOfficer, 'REQUEST_REVISION').expect(200);
+      await request(app)
+        .put(`${endpoint}/${id}/resubmission`)
+        .auth(tokenFor(actor.operator), { type: 'bearer' })
+        .send({
+          ...payload,
+          pointCode: central.pointCode,
+          measurements: [
+            { ...sample, deviceValueMgL: 4, deviceValueMgLText: '4.000' },
+            { ...sample, deviceValueMgL: '0.00' },
+            { ...sample, deviceValueMgL: 4.5 },
+          ],
+        })
+        .expect(200);
+      const revised = await reportDetail(id, actor.operator).expect(200);
+      expect(revised.body.data.measurements).toMatchObject([
+        { deviceValueMgL: 4, deviceValueMgLText: '4.000', deviationValueMgL: 2.5 },
+        { deviceValueMgL: 0, deviceValueMgLText: '0.00', deviationValueMgL: -1.5 },
+        { deviceValueMgL: 4.5, deviceValueMgLText: '4.5', deviationValueMgL: 3 },
+      ]);
+    },
+  );
+
+  it.each(['BOD', 'COD'])(
     'routes a Sing Buri %s report through central approval',
     async (parameter) => {
       const created = await postReport(singBuri, actor.operator, parameter).expect(201);
@@ -221,6 +275,18 @@ describe('BOD/COD central approval over HTTP', () => {
       await enterResultNotice(id, actor.centralOfficer);
     },
   );
+
+  it('does not invent precision for legacy measurements stored only as DECIMAL(12,3)', async () => {
+    const id = await submitReport(central);
+    fixture.execute(
+      'UPDATE bod_cod_deviation_measurements SET device_value_mg_l = ?, device_value_mg_l_text = NULL WHERE report_id = ?',
+      ['4.000', id],
+    );
+    const detail = await reportDetail(id, actor.operator).expect(200);
+    expect(detail.body.data.measurements).toMatchObject([
+      { deviceValueMgL: 4, deviceValueMgLText: '4' },
+    ]);
+  });
 
   it('uses the current province region when selecting the approval track', async () => {
     fixture.execute('UPDATE provinces SET region = ? WHERE name_th = ?', [

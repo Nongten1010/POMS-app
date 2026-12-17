@@ -63,6 +63,7 @@ export interface BodCodDeviationMeasurementInput {
   sampleDate: string;
   sampleTime: string;
   deviceValueMgL: number;
+  deviceValueMgLText?: string;
   labValueMgL: number;
   standardDeviationMgL?: number | null;
 }
@@ -205,6 +206,7 @@ export interface BodCodDeviationMeasurementDTO {
   sampleDate: string;
   sampleTime: string;
   deviceValueMgL: number;
+  deviceValueMgLText: string;
   labValueMgL: number;
   deviationValueMgL: number;
   standardDeviationMgL: number | null;

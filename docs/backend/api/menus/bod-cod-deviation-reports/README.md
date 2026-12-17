@@ -20,6 +20,8 @@ permission code, alias ที่ frontend ใช้, และ scope keyword ท
 6. ส่งแบบแจ้งผลที่บันทึกแล้วด้วย `APPROVE` ที่ขั้น `RESULT_NOTICE` ทั้งสองสายจะเข้าสู่ `WAITING_APPROVAL` ผอ.กฝม. อนุมัติส่วนกลาง และ ผอ.ศูนย์ฯ อนุมัติส่วนภูมิภาค โดยใช้ `APPROVE` ที่ขั้น `APPROVER`
 7. เมื่อถูกขอแก้ไข ผู้ประกอบการส่งข้อมูลทั้งฉบับใหม่ผ่าน `PUT /:id/resubmission`
 
+**ค่าจากเครื่องมือ (M)** ส่ง `measurements[].deviceValueMgL` เป็นข้อความจากช่องกรอก เช่น `"4.0"` ทั้งตอนสร้างและส่งแก้ไข เมื่อเปิดรายงานหรือสร้าง PDF ให้แสดง `deviceValueMgLText` จากรายละเอียด และใช้ `deviceValueMgL` ที่เป็นตัวเลขสำหรับคำนวณ
+
 อ่านข้อมูลโรงงานปัจจุบันก่อนเลือกจุดและส่งรายงาน:
 
 ```bash
@@ -48,9 +50,9 @@ curl --request POST \
       {
         "sampleDate": "2026-07-01",
         "sampleTime": "09:30",
-        "deviceValueMgL": 12.5,
-        "labValueMgL": 10,
-        "standardDeviationMgL": 3
+        "deviceValueMgL": "4.0",
+        "labValueMgL": 1.5,
+        "standardDeviationMgL": 7
       }
     ],
     "attachments": []
@@ -367,9 +369,14 @@ Response เป็น `{ success, data[], meta: { total } }`; แต่ละร
 | --- | --- | --- | --- |
 | `sampleDate` | string | Yes | `YYYY-MM-DD` |
 | `sampleTime` | string | Yes | `HH:mm` |
-| `deviceValueMgL` | number | Yes | ค่าจากเครื่อง หน่วย `mg/l` |
+| `deviceValueMgL` | number \| string | Yes | ค่าจากเครื่องมือ หน่วย `mg/l` แนะนำให้ส่งข้อความ เช่น `"4.0"` เพื่อรักษาจำนวนตำแหน่งทศนิยม |
+| `deviceValueMgLText` | string | No | ส่งเพิ่มได้หากใช้ `deviceValueMgL` แบบตัวเลข เช่น `4` คู่กับ `"4.00"` ระบบใช้ข้อความนี้แสดงผล โดยค่าตัวเลขต้องตรงกัน |
 | `labValueMgL` | number | Yes | ค่าจากห้องปฏิบัติการ หน่วย `mg/l` |
 | `standardDeviationMgL` | number \| null | No | เกณฑ์ความคลาดเคลื่อน หน่วย `mg/l` |
+
+ข้อความค่าจากเครื่องมือใช้เลขหน้าจุด 1–9 หลัก มีเครื่องหมาย `+` หรือ `-` นำหน้าได้ ใช้จุดเป็นทศนิยม ตำแหน่งที่เกิน 3 ต้องเป็นศูนย์เพื่อให้ค่าเท่ากับที่เก็บใน `DECIMAL(12,3)` เช่น `"4.1250"` ความยาวรวมไม่เกิน 32 ตัวอักษรหลังตัดช่องว่างหัวท้าย ค่าว่าง `null` ข้อความผิดรูปแบบ หรือสองฟิลด์มีค่าไม่ตรงกัน ตอบ `400 VALIDATION_ERROR`
+
+หากแปลง `"4.0"` เป็นตัวเลขก่อนสร้าง JSON ค่าที่ส่งอาจเหลือเพียง `4` ซึ่งกู้จำนวนตำแหน่งเดิมไม่ได้ จึงควรส่งข้อความโดยตรง และใช้ข้อความจากรายละเอียดเมื่อต้องส่งค่าเดิมอีกครั้ง
 
 `attachments[]`:
 
@@ -414,6 +421,11 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
 
 `id` เป็น path parameter ชนิด positive integer และต้องเป็นรายงานที่ผู้ใช้เข้าถึงได้ตาม data scope
 
+| ฟิลด์ใน `measurements[]` | ชนิด | การใช้งาน |
+| --- | --- | --- |
+| `deviceValueMgL` | number | ค่าจากเครื่องมือ หน่วย `mg/l` สำหรับคำนวณ เช่น `4` |
+| `deviceValueMgLText` | string | ค่าที่แสดงบนรายงาน เช่น `"4.0"` หรือ `"4.00"` หากไม่มีข้อความต้นฉบับ เช่น รายงานก่อน migration `0165` จะคืนค่าตัวเลขในรูปข้อความ เช่น `"4"` โดยไม่เติมศูนย์ย้อนหลัง |
+
 ข้อมูลผู้ดำเนินการในแต่ละขั้นตอน:
 
 | Field | Type | ความหมาย |
@@ -442,13 +454,15 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
     "statusCode": "WAITING_RESULT_NOTICE",
     "measurements": [
       {
+        "id": 1,
         "parameterCode": "BOD",
         "sampleDate": "2026-07-01",
         "sampleTime": "09:30",
-        "deviceValueMgL": 12.5,
-        "labValueMgL": 10,
+        "deviceValueMgL": 4,
+        "deviceValueMgLText": "4.0",
+        "labValueMgL": 1.5,
         "deviationValueMgL": 2.5,
-        "standardDeviationMgL": 3,
+        "standardDeviationMgL": 7,
         "isWithinStandard": true,
         "sortOrder": 1
       }
@@ -677,6 +691,7 @@ GROUP BY r.province_name, p.region, r.approval_track, r.status;
 | Runtime OpenAPI | [`poms.openapi.ts`](../../../../../backend/src/modules/api-docs/poms.openapi.ts) |
 | Migration สายอนุมัติส่วนกลาง | [`0160_switch_bod_cod_central_final_approval.ts`](../../../../../backend/src/db/migrations/0160_switch_bod_cod_central_final_approval.ts) |
 | Migration แก้สายงานของรายงานค้าง | [`0162_align_open_bod_cod_central_approval_tracks.ts`](../../../../../backend/src/db/migrations/0162_align_open_bod_cod_central_approval_tracks.ts), [เทส migration](../../../../../backend/tests/unit/bod-cod-central-track-alignment.migration.test.ts) |
+| เก็บค่าจากเครื่องมือตามที่กรอก | รัน [`0165_preserve_bod_cod_device_value_text.ts`](../../../../../backend/src/db/migrations/0165_preserve_bod_cod_device_value_text.ts) ก่อนใช้ backend รุ่นนี้ เพื่อเพิ่ม `device_value_mg_l_text` โดยคงค่าตัวเลขและสูตรเดิม |
 | เทสสายอนุมัติส่วนกลาง | [HTTP workflow](../../../../../backend/tests/unit/bod-cod-central-approval.api.test.ts), [Migration](../../../../../backend/tests/unit/bod-cod-central-approval.migration.test.ts) |
 | Submission policy | [`bod-cod-report-submission-policy.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-report-submission-policy.ts) |
 | Annual sequence migration | [`0124_add_bod_cod_annual_report_sequence.ts`](../../../../../backend/src/db/migrations/0124_add_bod_cod_annual_report_sequence.ts) |

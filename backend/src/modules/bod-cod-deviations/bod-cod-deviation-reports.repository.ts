@@ -170,6 +170,7 @@ interface MeasurementRow {
   sample_date: Date | string;
   sample_time: Date | string;
   device_value_mg_l: number | string;
+  device_value_mg_l_text: string | null;
   lab_value_mg_l: number | string;
   deviation_value_mg_l: number | string;
   standard_deviation_mg_l: number | string | null;
@@ -376,25 +377,7 @@ export const bodCodDeviationReportsRepository = {
         .returning('id');
       const reportId = Number(inserted[0]?.id);
 
-      await trx('bod_cod_deviation_measurements').insert(
-        input.measurements.map((measurement, index) => {
-          const deviationValue = measurement.deviceValueMgL - measurement.labValueMgL;
-          const standard = measurement.standardDeviationMgL ?? null;
-          return {
-            report_id: reportId,
-            parameter_code: input.selectedParameterCode,
-            sample_date: measurement.sampleDate,
-            sample_time: measurement.sampleTime,
-            device_value_mg_l: measurement.deviceValueMgL,
-            lab_value_mg_l: measurement.labValueMgL,
-            standard_deviation_mg_l: standard,
-            is_within_standard: standard === null ? null : Math.abs(deviationValue) <= standard,
-            sort_order: index + 1,
-            created_at: now,
-            updated_at: now,
-          };
-        }),
-      );
+      await insertMeasurements(reportId, input, now, trx);
 
       if (input.attachments.length > 0) {
         await trx('bod_cod_deviation_attachments').insert(
@@ -1374,6 +1357,15 @@ async function softReplaceMeasurements(
     .whereNull('deleted_at')
     .update({ deleted_at: now, updated_at: now });
 
+  await insertMeasurements(reportId, input, now, trx);
+}
+
+async function insertMeasurements(
+  reportId: number,
+  input: CreateBodCodDeviationReportDTO,
+  now: Date,
+  trx: Knex.Transaction,
+): Promise<void> {
   await trx('bod_cod_deviation_measurements').insert(
     input.measurements.map((measurement, index) => {
       const deviationValue = measurement.deviceValueMgL - measurement.labValueMgL;
@@ -1384,6 +1376,7 @@ async function softReplaceMeasurements(
         sample_date: measurement.sampleDate,
         sample_time: measurement.sampleTime,
         device_value_mg_l: measurement.deviceValueMgL,
+        device_value_mg_l_text: measurement.deviceValueMgLText ?? null,
         lab_value_mg_l: measurement.labValueMgL,
         standard_deviation_mg_l: standard,
         is_within_standard: standard === null ? null : Math.abs(deviationValue) <= standard,
@@ -1899,6 +1892,7 @@ async function listMeasurements(reportId: number): Promise<BodCodDeviationMeasur
       'sample_date',
       'sample_time',
       'device_value_mg_l',
+      'device_value_mg_l_text',
       'lab_value_mg_l',
       'deviation_value_mg_l',
       'standard_deviation_mg_l',
@@ -2164,12 +2158,14 @@ function toReportDetailDTO(
 }
 
 function toMeasurementDTO(row: MeasurementRow): BodCodDeviationMeasurementDTO {
+  const deviceValueMgL = Number(row.device_value_mg_l);
   return {
     id: Number(row.id),
     parameterCode: row.parameter_code,
     sampleDate: toDateOnlyString(row.sample_date),
     sampleTime: toTimeString(row.sample_time),
-    deviceValueMgL: Number(row.device_value_mg_l),
+    deviceValueMgL,
+    deviceValueMgLText: row.device_value_mg_l_text ?? String(deviceValueMgL),
     labValueMgL: Number(row.lab_value_mg_l),
     deviationValueMgL: Number(row.deviation_value_mg_l),
     standardDeviationMgL: toNumberOrNull(row.standard_deviation_mg_l),

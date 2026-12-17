@@ -73,6 +73,7 @@ beforeEach(async () => {
       'sample_date',
       'sample_time',
       'device_value_mg_l',
+      'device_value_mg_l_text',
       'lab_value_mg_l',
       'standard_deviation_mg_l',
       'is_within_standard',

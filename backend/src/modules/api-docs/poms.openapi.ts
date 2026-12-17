@@ -25,6 +25,10 @@ import {
   ALERT_EVENT_THRESHOLD_TYPES,
 } from '../alert-events/alert-events.types';
 import { BOD_COD_DEVIATION_REPORT_STATUSES } from '../bod-cod-deviations/bod-cod-deviation-reports.types';
+import {
+  deviceValueTextMaxLength,
+  deviceValueTextPattern,
+} from '../bod-cod-deviations/bod-cod-deviation-reports.validator';
 import { CONNECTION_REQUEST_EIA_ASSESSMENTS } from '../connection-requests/connection-request-eia';
 import { KWP_FORM_STATUSES, KWP_FORM_TYPES } from '../kwp-form-reports/kwp-form-reports.types';
 import { LAW_TYPES, LAW_TYPE_LABELS } from '../laws/laws.types';
@@ -923,6 +927,36 @@ const monitoringPointFormExample = {
   ],
 };
 
+const bodCodDeviceValueText = {
+  type: 'string',
+  maxLength: deviceValueTextMaxLength,
+  pattern: deviceValueTextPattern.source,
+  example: '4.0',
+};
+
+const bodCodMeasurementRequest = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['sampleDate', 'sampleTime', 'deviceValueMgL', 'labValueMgL'],
+  properties: {
+    sampleDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    sampleTime: { type: 'string', pattern: '^\\d{2}:\\d{2}$' },
+    deviceValueMgL: {
+      oneOf: [{ type: 'number' }, bodCodDeviceValueText],
+      description:
+        'ค่าจากเครื่องมือ (mg/l) ส่งเป็นข้อความ เช่น "4.0" เพื่อรักษาศูนย์ท้ายทั้งตอนสร้างและส่งแก้ไข ข้อความใช้เลขหน้าจุด 1–9 หลัก ทศนิยมเกิน 3 ตำแหน่งได้เฉพาะศูนย์ท้าย',
+      example: '4.0',
+    },
+    deviceValueMgLText: {
+      ...bodCodDeviceValueText,
+      description:
+        'ส่งเพิ่มได้เมื่อส่ง deviceValueMgL เป็นตัวเลข ใช้ข้อความนี้แสดงผล ค่าตัวเลขต้องตรงกัน มิฉะนั้นตอบ 400 VALIDATION_ERROR',
+    },
+    labValueMgL: { type: 'number' },
+    standardDeviationMgL: { type: 'number', nullable: true },
+  },
+};
+
 const bodCodReportExample = {
   reportRoundNo: 1,
   reportYear: 2569,
@@ -938,9 +972,9 @@ const bodCodReportExample = {
     {
       sampleDate: '2026-07-01',
       sampleTime: '09:30',
-      deviceValueMgL: 12.5,
-      labValueMgL: 10,
-      standardDeviationMgL: 3,
+      deviceValueMgL: '4.0',
+      labValueMgL: 1.5,
+      standardDeviationMgL: 7,
     },
   ],
   attachments: [],
@@ -3785,6 +3819,43 @@ const componentSchemas: Record<string, OpenApiObject> = {
       isCurrent: false,
     },
   },
+  BodCodMeasurement: {
+    type: 'object',
+    required: [
+      'id',
+      'parameterCode',
+      'sampleDate',
+      'sampleTime',
+      'deviceValueMgL',
+      'deviceValueMgLText',
+      'labValueMgL',
+      'deviationValueMgL',
+      'standardDeviationMgL',
+      'isWithinStandard',
+      'sortOrder',
+    ],
+    properties: {
+      id: { type: 'integer' },
+      parameterCode: { type: 'string', enum: ['BOD', 'COD'] },
+      sampleDate: { type: 'string', format: 'date' },
+      sampleTime: { type: 'string', example: '08:45' },
+      deviceValueMgL: {
+        type: 'number',
+        description: 'ค่าจากเครื่องมือ (mg/l) สำหรับคำนวณ',
+        example: 4,
+      },
+      deviceValueMgLText: {
+        ...bodCodDeviceValueText,
+        description:
+          'ข้อความค่าจากเครื่องมือ (mg/l) สำหรับแสดงบนฟอร์มและ PDF หากไม่มีข้อความต้นฉบับจะใช้ค่าตัวเลขแปลงเป็นข้อความโดยไม่เติมศูนย์',
+      },
+      labValueMgL: { type: 'number', example: 1.5 },
+      deviationValueMgL: { type: 'number', example: 2.5 },
+      standardDeviationMgL: { type: 'number', nullable: true, example: 7 },
+      isWithinStandard: { type: 'boolean', nullable: true, example: true },
+      sortOrder: { type: 'integer', example: 1 },
+    },
+  },
   BodCodReportData: {
     type: 'object',
     additionalProperties: true,
@@ -3794,6 +3865,11 @@ const componentSchemas: Record<string, OpenApiObject> = {
     properties: {
       id: { type: 'integer', minimum: 1 },
       reportNo: schemaRef('BodCodReportNo'),
+      measurements: {
+        type: 'array',
+        items: schemaRef('BodCodMeasurement'),
+        description: 'ผลตรวจในรายละเอียดรายงาน GET /bod-cod-deviation-reports/{id}',
+      },
       reportSequenceNo: {
         type: 'integer',
         minimum: 1,
@@ -4182,18 +4258,7 @@ const componentSchemas: Record<string, OpenApiObject> = {
         type: 'array',
         minItems: 1,
         maxItems: 50,
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['sampleDate', 'sampleTime', 'deviceValueMgL', 'labValueMgL'],
-          properties: {
-            sampleDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-            sampleTime: { type: 'string', pattern: '^\\d{2}:\\d{2}$' },
-            deviceValueMgL: { type: 'number' },
-            labValueMgL: { type: 'number' },
-            standardDeviationMgL: { type: 'number', nullable: true },
-          },
-        },
+        items: bodCodMeasurementRequest,
       },
       attachments: {
         type: 'array',
@@ -4264,18 +4329,7 @@ const componentSchemas: Record<string, OpenApiObject> = {
         type: 'array',
         minItems: 1,
         maxItems: 50,
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['sampleDate', 'sampleTime', 'deviceValueMgL', 'labValueMgL'],
-          properties: {
-            sampleDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-            sampleTime: { type: 'string', pattern: '^\\d{2}:\\d{2}$' },
-            deviceValueMgL: { type: 'number' },
-            labValueMgL: { type: 'number' },
-            standardDeviationMgL: { type: 'number', nullable: true },
-          },
-        },
+        items: bodCodMeasurementRequest,
       },
       attachments: {
         type: 'array',

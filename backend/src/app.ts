@@ -36,6 +36,7 @@ import { emailTestRoutes } from './modules/email-test/email-test.routes';
 import { officerNotificationEmailRecipientsRoutes } from './modules/officer-notification-email-recipients/officer-notification-email-recipients.routes';
 import { monitoringPointFormsRoutes } from './modules/monitoring-point-forms/monitoring-point-forms.routes';
 import { bodCodDeviationReportsRoutes } from './modules/bod-cod-deviations/bod-cod-deviation-reports.routes';
+import { preserveDeviceValuePrecision } from './modules/bod-cod-deviations/bod-cod-deviation-reports.validator';
 import { kwpFormReportsRoutes } from './modules/kwp-form-reports/kwp-form-reports.routes';
 import { kwpFormSubmissionsRoutes } from './modules/kwp-form-submissions/kwp-form-submissions.routes';
 import { apiDocsRoutes } from './modules/api-docs/api-docs.routes';
@@ -65,6 +66,10 @@ export function createApp(
   app.use(compression());
   app.use(cookieParser());
   app.use(createUploadRejectionObserver(env.API_PREFIX));
+  const bodCodPath = `${env.API_PREFIX}/bod-cod-deviation-reports`;
+  const bodCodJson = express.json({ limit: '1mb', reviver: preserveDeviceValuePrecision });
+  app.post(bodCodPath, bodCodJson);
+  app.put(`${bodCodPath}/:id/resubmission`, bodCodJson);
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: true }));
   const privateUploadPublicPath = `${env.UPLOAD_PUBLIC_PATH.replace(/\/+$/, '')}/.private`;
@@ -142,7 +147,7 @@ export function createApp(
   app.use(`${env.API_PREFIX}/device-connections`, deviceConnectionsRoutes);
   app.use(`${env.API_PREFIX}/parameter-values`, parameterValuesRoutes);
   app.use(`${env.API_PREFIX}/monitoring-point-forms`, monitoringPointFormsRoutes);
-  app.use(`${env.API_PREFIX}/bod-cod-deviation-reports`, bodCodDeviationReportsRoutes);
+  app.use(bodCodPath, bodCodDeviationReportsRoutes);
   app.use(`${env.API_PREFIX}/kwp-form-reports`, kwpFormReportsRoutes);
   app.use(`${env.API_PREFIX}/kwp-form-submissions`, kwpFormSubmissionsRoutes);
   app.use(`${env.API_PREFIX}/integrations`, integrationsRoutes);

@@ -439,6 +439,7 @@ describe('BOD/COD deviation report routes', () => {
           sampleDate: '2026-07-01',
           sampleTime: '09:30',
           deviceValueMgL: 12.5,
+          deviceValueMgLText: '12.50',
           labValueMgL: 10,
           deviationValueMgL: 2.5,
           standardDeviationMgL: 3,
@@ -656,6 +657,48 @@ describe('BOD/COD deviation report routes', () => {
         allowedActions: ['CANCEL'],
       }),
     });
+  });
+
+  it('retains trailing zeros present in a raw JSON device number on create and resubmission', async () => {
+    const app = createApp();
+    const body = JSON.stringify(createReportPayload()).replace(
+      '"deviceValueMgL":12.5',
+      '"deviceValueMgL":4.00',
+    );
+    const reports = '/api/v1/bod-cod-deviation-reports';
+    for (const operation of [
+      request(app).post(reports),
+      request(app).put(`${reports}/9/resubmission`),
+    ]) {
+      const response = await operation
+        .set('Authorization', `Bearer ${operatorToken()}`)
+        .type('json')
+        .send(body);
+      expect(response.status).toBeLessThan(300);
+    }
+    const expected = { deviceValueMgL: 4, deviceValueMgLText: '4.00', labValueMgL: 10 };
+    expect(mockedService.createReport.mock.calls[0][0].measurements[0]).toMatchObject(expected);
+    expect(mockedService.resubmitReport.mock.calls[0][1].measurements[0]).toMatchObject(expected);
+  });
+
+  it.each([
+    { deviceValueMgL: null },
+    { deviceValueMgL: '' },
+    { deviceValueMgL: '  ' },
+    { deviceValueMgL: '4x' },
+    { deviceValueMgL: '4.1234' },
+    { deviceValueMgL: '1000000000.0' },
+    { deviceValueMgL: '4.' + '0'.repeat(31) },
+    { deviceValueMgL: 4, deviceValueMgLText: '5.0' },
+  ])('rejects invalid or inconsistent machine readings %j', async (reading) => {
+    const payload = createReportPayload();
+    const response = await request(createApp())
+      .post('/api/v1/bod-cod-deviation-reports')
+      .set('Authorization', `Bearer ${operatorToken()}`)
+      .send({ ...payload, measurements: [{ ...payload.measurements[0], ...reading }] })
+      .expect(400);
+    expect(response.body.error.code).toBe('VALIDATION_ERROR');
+    expect(mockedService.createReport).not.toHaveBeenCalled();
   });
 
   it('gets a saved BOD/COD deviation form by id with workflow steps', async () => {
