@@ -336,7 +336,7 @@ function mapBodCodReportDetail(detail = {}, row = {}, options = {}) {
     id: measurement.id ?? `measurement-${index + 1}`,
     sampleDate: formatThaiDateValue(measurement.sampleDate),
     sampleTime: measurement.sampleTime ?? '',
-    deviceValue: measurement.deviceValueMgL ?? '',
+    deviceValue: measurement.deviceValueMgLText ?? String(measurement.deviceValueMgL ?? ''),
     labValue: measurement.labValueMgL ?? '',
     errorValue: calculateBodCodErrorValue(parameter, measurement.deviceValueMgL, measurement.labValueMgL),
     standardErrorValue: getBodCodStandardDeviation(parameter, measurement.labValueMgL) ?? '',
@@ -450,7 +450,7 @@ async function buildBodCodReportPayload(report = {}, accessToken = '') {
     measurements: measurementRows.map((measurement) => ({
       sampleDate: formatApiDateValue(measurement.sampleDate),
       sampleTime: measurement.sampleTime || null,
-      deviceValueMgL: toNumberOrNull(measurement.deviceValue),
+      deviceValueMgL: String(measurement.deviceValue ?? '').trim(),
       labValueMgL: toNumberOrNull(measurement.labValue),
       standardDeviationMgL: getBodCodStandardDeviation(selectedParameterCode, measurement.labValue),
     })),
@@ -2223,7 +2223,18 @@ function AttachmentFileInput({ label, files, onChange }) {
   )
 }
 
+function getDeviceValueError(value) {
+  const text = String(value ?? '').trim()
+  if (!text) return 'กรุณากรอกค่าที่เครื่องมือตรวจวัดได้ (M)'
+  if (text.length > 32) return 'กรอกได้ไม่เกิน 32 ตัวอักษร'
+  if (!/^[+-]?\d{1,9}(?:\.\d{1,3}0*)?$/.test(text)) {
+    return 'กรุณากรอกตัวเลขหน้าจุด 1–9 หลัก ทศนิยมหลังตำแหน่งที่ 3 ต้องเป็นศูนย์เท่านั้น'
+  }
+  return ''
+}
+
 function BodCodReportFormSheet({ open, report, onClose, onPreview, validationError = '', validating = false }) {
+  const [deviceValueError, setDeviceValueError] = useState('')
   const [form, setForm] = useState(() => getBodCodFormValues(report))
   const [measurementResult, setMeasurementResult] = useState(() => getBodCodMeasurementResult(report))
   const [attachmentFiles, setAttachmentFiles] = useState(() => getBodCodAttachmentFiles(report))
@@ -2248,6 +2259,9 @@ function BodCodReportFormSheet({ open, report, onClose, onPreview, validationErr
   }
   const handlePreview = () => {
     if (validating) return
+    const error = getDeviceValueError(measurementResult.deviceValue)
+    setDeviceValueError(error)
+    if (error) return
     const hasMeasurementResult = Object.values(measurementResult).some((value) => String(value ?? '').trim())
 
     onPreview?.({
@@ -2454,7 +2468,12 @@ function BodCodReportFormSheet({ open, report, onClose, onPreview, validationErr
                     label="ค่าที่เครื่องมือตรวจวัดได้ (M)"
                     size="small"
                     value={measurementResult.deviceValue}
-                    onChange={(event) => updateMeasurementResult('deviceValue', event.target.value)}
+                    error={Boolean(deviceValueError)}
+                    helperText={deviceValueError}
+                    onChange={(event) => {
+                      setDeviceValueError('')
+                      updateMeasurementResult('deviceValue', event.target.value)
+                    }}
                     fullWidth
                   />
                 </Grid>

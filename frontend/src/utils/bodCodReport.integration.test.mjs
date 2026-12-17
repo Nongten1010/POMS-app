@@ -15,7 +15,7 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
     cacheDir, optimizeDeps: { noDiscovery: true, include: [] },
     server: { middlewareMode: true, hmr: false }, appType: 'custom',
     plugins: [{ name: 'bod-cod-test-exports', enforce: 'pre', transform(code, id) {
-      if (id.endsWith('/src/pages/BodCodReportPage.jsx')) return `${code}\nexport { ReportActions, StatusChip, getReportColumns, mapBodCodReportRow, mapBodCodReportDetail, makeDraftReport, makeEditableReport, getBodCodFormValues, buildBodCodReportPayload, officerSubMenus, BodCodPaperDocument, ResultNoticePaperDocument, getBodCodRegionName };`
+      if (id.endsWith('/src/pages/BodCodReportPage.jsx')) return `${code}\nexport { ReportActions, StatusChip, getReportColumns, mapBodCodReportRow, mapBodCodReportDetail, makeDraftReport, makeEditableReport, getBodCodFormValues, buildBodCodReportPayload, officerSubMenus, BodCodPaperDocument, ResultNoticePaperDocument, getBodCodRegionName, getDeviceValueError };`
       if (id.endsWith('/src/utils/bodCodReportPdf.js')) return `${code}\nexport { drawDocumentMetadata, drawMeasurementTable, drawSignature, drawResultNoticeSignature, BodCodPdfLayout };`
     } }],
   })
@@ -69,6 +69,39 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
         assert.equal(criteria.getBodCodStandardDeviation('BOD', upper + 0.1), next)
         assert.equal(criteria.formatBodCodStandardDeviation('BOD', upper), `± ${expected.toFixed(1)}`)
       }
+    })
+    await t.test('preserves device precision across JSON, detail, PDF and resubmission', async () => {
+      for (const invalid of ['', null, '4.1234', '1234567890', '1e3', '1.' + '0'.repeat(31)]) {
+        assert.ok(page.getDeviceValueError(invalid))
+      }
+      for (const parameter of ['BOD', 'COD']) {
+        for (const text of ['4', '4.0', '4.00', '4.50', '0.0', '4.1250', '-1.00', '+2.0']) {
+          assert.equal(page.getDeviceValueError(text), '')
+          const report = { ...fixture, selectedParameterCode: parameter, parameter,
+            measurementRows: [{ deviceValue: ` ${text} `, labValue: '1.5' }] }
+          const payload = JSON.parse(JSON.stringify(await page.buildBodCodReportPayload(report)))
+          const [sent] = payload.measurements
+          assert.equal(sent.deviceValueMgL, text)
+          assert.equal(sent.labValueMgL, 1.5)
+          assert.ok(!('deviceValueMgLText' in sent))
+          const saved = page.mapBodCodReportDetail({ ...fixture, selectedParameterCode: parameter,
+            measurements: [{ ...sent, deviceValueMgL: Number(text), deviceValueMgLText: text }] })
+          assert.equal(saved.measurementRows[0].deviceValue, text)
+          const cells = []
+          pdf.drawMeasurementTable({
+            margin: { left: 20, bottom: 20 }, contentWidth: 600, y: 700,
+            ensureSpace() {}, drawRect() {}, wrapText: (value) => [value],
+            textWidth: (value) => String(value).length * 4, drawText: (value) => cells.push(value),
+          }, saved)
+          assert.equal(cells.at(-4), text)
+          const edit = page.makeEditableReport(saved)
+          assert.equal((await page.buildBodCodReportPayload(edit)).measurements[0].deviceValueMgL, text)
+          edit.measurementRows[0].deviceValue = '4.00'
+          assert.equal((await page.buildBodCodReportPayload(edit)).measurements[0].deviceValueMgL, '4.00')
+        }
+      }
+      const legacy = page.mapBodCodReportDetail({ ...fixture, measurements: [{ deviceValueMgL: 0 }] })
+      assert.equal(legacy.measurementRows[0].deviceValue, '0')
     })
     await t.test('preview, payload and PDF derive deviation values instead of using saved manual values', async () => {
       const measurementRows = [{
