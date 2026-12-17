@@ -22,6 +22,8 @@ permission code, alias ที่ frontend ใช้, และ scope keyword ท
 
 **ค่าจากเครื่องมือ (M)** ส่ง `measurements[].deviceValueMgL` เป็นข้อความจากช่องกรอก เช่น `"4.0"` ทั้งตอนสร้างและส่งแก้ไข เมื่อเปิดรายงานหรือสร้าง PDF ให้แสดง `deviceValueMgLText` จากรายละเอียด และใช้ `deviceValueMgL` ที่เป็นตัวเลขสำหรับคำนวณ
 
+ดู[คู่มือส่งต่อทีม Frontend และ QA](../../../guides/frontend-handoffs/bod-cod-device-precision/README.md) สำหรับตัวอย่างการแก้ฟอร์ม การอ่านค่ากลับ และการตรวจ PDF หลังส่งรายงาน
+
 อ่านข้อมูลโรงงานปัจจุบันก่อนเลือกจุดและส่งรายงาน:
 
 ```bash
