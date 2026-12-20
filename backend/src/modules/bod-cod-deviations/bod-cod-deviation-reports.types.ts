@@ -234,6 +234,8 @@ export interface BodCodWorkflowStepDTO {
   actorUserId?: number | null;
   actorName?: string | null;
   actorPosition?: string | null;
+  signatureName?: string | null;
+  signaturePosition?: string | null;
   decision?: string | null;
   comment?: string | null;
   decidedAt?: string | null;
@@ -276,6 +278,13 @@ export interface UpsertedBodCodResultNoticeResponseDTO extends CreatedBodCodDevi
   resultNotice: BodCodResultNoticeDTO;
 }
 
+export interface BodCodResultNoticeContactDTO {
+  name: string;
+  phone: string;
+  extension: string;
+  email: string;
+}
+
 export interface BodCodDeviationReportDetailDTO
   extends
     BodCodWorkflowFieldsDTO,
@@ -297,6 +306,8 @@ export interface BodCodDeviationReportDetailDTO
   measurements: BodCodDeviationMeasurementDTO[];
   attachments: BodCodDeviationAttachmentDTO[];
   resultNotice: BodCodResultNoticeDTO | null;
+  regionName: string | null;
+  resultNoticeContact: BodCodResultNoticeContactDTO | null;
 }
 
 export interface PaginatedBodCodDeviationTableRowsDTO<T> {

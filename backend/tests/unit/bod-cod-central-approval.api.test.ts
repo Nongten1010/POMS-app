@@ -5,6 +5,7 @@ import { db } from '../../src/config/database';
 import { env } from '../../src/config/env';
 import { up as alignOpenApprovalTracks } from '../../src/db/migrations/0162_align_open_bod_cod_central_approval_tracks';
 import { up as addDeviceValueText } from '../../src/db/migrations/0165_preserve_bod_cod_device_value_text';
+import { up as addSignatureSnapshot } from '../../src/db/migrations/0166_add_bod_cod_signature_snapshot';
 import type { PermissionScopeDetails } from '../../src/modules/auth/permissions';
 import { bodCodDeviationReportsRoutes } from '../../src/modules/bod-cod-deviations/bod-cod-deviation-reports.routes';
 import { errorHandler } from '../../src/shared/middlewares/errorHandler';
@@ -175,10 +176,12 @@ beforeEach(async () => {
       'updated_at',
       'deleted_at',
     ],
+    officer_profiles: ['user_id', 'line_name_th', 'level_name_th', 'position_type_th', 'mposition'],
     user_juristics: ['user_id', 'juristic_id', 'revoked_at'],
   });
 
   await addDeviceValueText(db);
+  await addSignatureSnapshot(db);
   fixture.execute(
     'ALTER TABLE bod_cod_deviation_measurements ADD deviation_value_mg_l AS (device_value_mg_l - lab_value_mg_l)',
   );
@@ -202,6 +205,283 @@ afterEach(() => {
   env.FACTORY_PROFILE_MODE = originalProfileMode;
   env.OFFICER_WRITE_PERMISSION_CHECKS_ENABLED = originalWritePermissionChecks;
   jest.useRealTimers();
+});
+
+describe('BOD/COD result notice over HTTP', () => {
+  it('uses the exact title for archived names with no separating space and hides legacy usernames', async () => {
+    const id = await seedCentralFinalApproval();
+    setSigner(actor.centralOfficer, 'ผศ.ดร.', 'วีระ', 'ตัวอย่าง', 'วิศวกร', null);
+    fixture.execute(
+      'UPDATE bod_cod_approval_steps SET actor_name = ?, actor_user_id = ? WHERE role_code = ? AND report_id = ?',
+      ['ผศ.ดร.วีระ ตัวอย่าง', actor.centralOfficer.id, 'RESULT_NOTICE', id],
+    );
+    const detail = await reportDetail(id, actor.operator).expect(200);
+    expect(detail.body.data.steps[1]).toMatchObject({
+      signatureName: 'วีระ ตัวอย่าง',
+      actorName: 'ผศ.ดร.วีระ ตัวอย่าง',
+    });
+    fixture.execute(
+      'UPDATE bod_cod_approval_steps SET actor_name = ? WHERE role_code = ? AND report_id = ?',
+      ['monitoring_kpm', 'RESULT_NOTICE', id],
+    );
+    const incomplete = await reportDetail(id, actor.operator).expect(200);
+    expect(incomplete.body.data.steps[1].signatureName).toBeNull();
+  });
+
+  it('returns full-length Thai names and positions and leaves an unknown regional contact blank', async () => {
+    const id = await submitReport(regional);
+    const first = 'ก'.repeat(128);
+    const last = 'ข'.repeat(128);
+    const position = 'ค'.repeat(128);
+    const level = 'ง'.repeat(64);
+    setSigner(actor.regionalOfficer, 'นางสาว', first, last, position, level);
+    await enterResultNotice(id, actor.regionalOfficer);
+    await saveNotice(id, actor.regionalOfficer).expect(200);
+    await workflowAction(id, actor.regionalOfficer, 'APPROVE').expect(200);
+    fixture.execute('UPDATE provinces SET region = NULL WHERE name_th = ?', [regional.province]);
+    const detail = await reportDetail(id, actor.operator).expect(200);
+    expect(detail.body.data).toMatchObject({ regionName: null, resultNoticeContact: null });
+    expect(detail.body.data.steps[1]).toMatchObject({
+      actorName: `นางสาว ${first} ${last}`,
+      signatureName: `${first} ${last}`,
+      signaturePosition: position + level,
+    });
+  });
+
+  it('keeps a username for history only and never turns a missing signature into a later profile', async () => {
+    const id = await submitReport(regional);
+    setSigner(actor.regionalOfficer, '', '', '', '', 'ปฏิบัติการ');
+    await enterResultNotice(id, actor.regionalOfficer);
+    await saveNotice(id, actor.regionalOfficer).expect(200);
+    await workflowAction(id, actor.regionalOfficer, 'APPROVE').expect(200);
+    fixture.execute('UPDATE users SET first_name = ? WHERE id = ?', [
+      'เพิ่มภายหลัง',
+      actor.regionalOfficer.id,
+    ]);
+    const detail = await reportDetail(id, actor.operator).expect(200);
+    expect(detail.body.data.steps[1]).toMatchObject({
+      actorName: 'monitoring_5_centers',
+      signatureName: null,
+      signaturePosition: null,
+    });
+  });
+
+  it('separates a local account title stored inside the full name without stripping a structured given name', async () => {
+    const id = await submitReport(central);
+    setSigner(actor.centralOfficer, '', 'นางสาววิภา ทดสอบ', '', 'วิศวกร', null);
+    setSigner(actor.centralDirector, '', 'นายกฤต', 'ใจดี', 'ผู้ตรวจ', null);
+    await enterResultNotice(id, actor.centralOfficer);
+    await saveNotice(id, actor.centralOfficer).expect(200);
+    await workflowAction(id, actor.centralOfficer, 'APPROVE').expect(200);
+    const approved = await workflowAction(id, actor.centralDirector, 'APPROVE').expect(200);
+    expect(approved.body.data.steps[1]).toMatchObject({
+      signatureName: 'วิภา ทดสอบ',
+      actorName: 'นางสาว วิภา ทดสอบ',
+    });
+    expect(approved.body.data.steps[2]).toMatchObject({
+      signatureName: 'นายกฤต ใจดี',
+      actorName: 'นายกฤต ใจดี',
+    });
+  });
+
+  it('never accepts client-supplied signatures and clears a returned notice for the next signer', async () => {
+    const id = await submitReport(central);
+    await enterResultNotice(id, actor.centralOfficer);
+    const url = `${endpoint}/${id}`;
+    await request(app).get(url).expect(401);
+    await request(app)
+      .get(url)
+      .auth(
+        signTestAccessToken({
+          sub: '42',
+          userType: 'operator',
+          roles: ['factory_operator'],
+          scopes: {},
+        }),
+        { type: 'bearer' },
+      )
+      .expect(403);
+    const token = tokenFor(actor.centralOfficer);
+    await request(app)
+      .post(url + '/result-notice')
+      .auth(token, { type: 'bearer' })
+      .send({ ...noticePayload, signaturePosition: 'ปลอม' })
+      .expect(400);
+    await saveNotice(id, actor.centralOfficer).expect(200);
+    await request(app)
+      .post(url + '/workflow-actions')
+      .auth(token, { type: 'bearer' })
+      .send({ action: 'APPROVE', signatureName: 'ปลอม' })
+      .expect(400);
+    await workflowAction(id, actor.centralOfficer, 'APPROVE').expect(200);
+    const returned = await workflowAction(id, actor.centralDirector, 'REQUEST_REVISION').expect(
+      200,
+    );
+    expect(returned.body.data.steps[1]).toMatchObject({
+      roleCode: 'RESULT_NOTICE',
+      status: 'WAITING',
+      actorName: null,
+      signatureName: null,
+      signaturePosition: null,
+      decidedAt: null,
+    });
+  });
+
+  it('prefers the original names and positions on historical approvals with a reviewer', async () => {
+    const id = await seedCentralFinalApproval();
+    seedHistoricalReview(id);
+    fixture.execute(
+      'UPDATE bod_cod_approval_steps SET actor_name = ?, actor_position = ?, actor_user_id = ? WHERE role_code = ? AND report_id = ?',
+      ['นางสาวชื่อเดิม สกุลเดิม', 'วิศวกรชำนาญการ', actor.centralOfficer.id, 'RESULT_NOTICE', id],
+    );
+    fixture.execute(
+      'UPDATE bod_cod_approval_steps SET actor_name = ?, actor_position = ? WHERE role_code = ? AND report_id = ?',
+      ['นาย สมภพ แสงดี', 'ผู้อำนวยการ', 'REVIEWER', id],
+    );
+    fixture.execute(
+      'UPDATE bod_cod_approval_steps SET actor_user_id = ?, role_label = ?, is_current = ?, status = ? WHERE role_code = ? AND report_id = ?',
+      [actor.kwpDirector.id, 'ผอ.กวภ. (อนุมัติ)', false, 'APPROVED', 'APPROVER', id],
+    );
+    fixture.execute('UPDATE bod_cod_deviation_reports SET status = ? WHERE id = ?', [
+      'APPROVED',
+      id,
+    ]);
+    setSigner(actor.kwpDirector, 'นาง', 'วิภา', 'แจ่มใส', 'ผู้อำนวยการ', null);
+    const detail = await reportDetail(id, actor.operator).expect(200);
+    expect(detail.body.data.steps).toMatchObject([
+      { roleCode: 'INSPECTOR', signatureName: null },
+      {
+        roleCode: 'RESULT_NOTICE',
+        actorName: 'นางสาวชื่อเดิม สกุลเดิม',
+        signatureName: 'ชื่อเดิม สกุลเดิม',
+        signaturePosition: 'วิศวกรชำนาญการ',
+      },
+      {
+        roleCode: 'REVIEWER',
+        actorName: 'นาย สมภพ แสงดี',
+        signatureName: 'สมภพ แสงดี',
+        signaturePosition: 'ผู้อำนวยการ',
+      },
+      {
+        roleCode: 'APPROVER',
+        roleLabel: 'ผอ.กวภ. (อนุมัติ)',
+        actorName: 'นาง วิภา แจ่มใส',
+        signatureName: 'วิภา แจ่มใส',
+        signaturePosition: 'ผู้อำนวยการ',
+      },
+    ]);
+  });
+
+  it('keeps both COD signers and the original decision after staff profiles change', async () => {
+    const created = await postReport(regional, actor.operator, 'COD').expect(201);
+    const id = Number(created.body.data.id);
+    setSigner(actor.regionalOfficer, 'นาง', 'ศิริ', 'ทดสอบ', 'นักวิทยาศาสตร์', 'ชำนาญการพิเศษ');
+    setSigner(actor.regionalDirector, 'ดร.', 'มณี', 'ตัวอย่าง', 'ผู้อำนวยการ', 'สูง');
+    await enterResultNotice(id, actor.regionalOfficer);
+    await request(app)
+      .put(`${endpoint}/${id}/result-notice`)
+      .auth(tokenFor(actor.regionalOfficer), { type: 'bearer' })
+      .send({ ...noticePayload, checkedParameters: ['COD'] })
+      .expect(200);
+    await workflowAction(id, actor.regionalOfficer, 'APPROVE').expect(200);
+    await workflowAction(id, actor.regionalDirector, 'APPROVE').expect(200);
+    const before = await reportDetail(id, actor.operator).expect(200);
+
+    fixture.execute(
+      'UPDATE users SET prename_th = ?, first_name = ?, last_name = ? WHERE id IN (?, ?)',
+      ['นาย', 'ใหม่', 'เปลี่ยนแล้ว', actor.regionalOfficer.id, actor.regionalDirector.id],
+    );
+    fixture.execute('UPDATE officer_profiles SET line_name_th = ?, level_name_th = ?', [
+      'เปลี่ยนตำแหน่ง',
+      'ใหม่',
+    ]);
+    await saveNotice(id, actor.regionalOfficer).expect(409);
+    await reportDetail(id, actor.centralOfficer).expect(404);
+    const after = await reportDetail(id, actor.operator).expect(200);
+    expect(after.body.data).toMatchObject({
+      statusCode: 'APPROVED',
+      currentStep: null,
+      reportNo: before.body.data.reportNo,
+      resultNotice: before.body.data.resultNotice,
+      steps: [
+        { roleCode: 'INSPECTOR', signatureName: null },
+        {
+          roleCode: 'RESULT_NOTICE',
+          actorName: 'นาง ศิริ ทดสอบ',
+          signatureName: 'ศิริ ทดสอบ',
+          signaturePosition: 'นักวิทยาศาสตร์ชำนาญการพิเศษ',
+          decidedAt: before.body.data.steps[1].decidedAt,
+        },
+        {
+          roleCode: 'APPROVER',
+          actorName: 'ดร. มณี ตัวอย่าง',
+          signatureName: 'มณี ตัวอย่าง',
+          signaturePosition: 'ผู้อำนวยการสูง',
+          decidedAt: before.body.data.steps[2].decidedAt,
+        },
+      ],
+    });
+  });
+
+  it('prints only completed notice signers using their own profiles, not the form fields', async () => {
+    const id = await submitReport(central);
+    setSigner(actor.centralOfficer, 'นาย', 'สมชาย', 'ใจดี', ' วิศวกร ', ' ปฏิบัติการ ');
+    setSigner(actor.centralDirector, 'นางสาว', 'สุภา', 'ทดสอบ', 'ผู้อำนวยการ', null);
+    await enterResultNotice(id, actor.centralOfficer);
+    await saveNotice(id, actor.centralOfficer).expect(200);
+    const sent = await workflowAction(id, actor.centralOfficer, 'APPROVE').expect(200);
+    expect(sent.body.data.steps).toMatchObject([
+      { roleCode: 'INSPECTOR', signatureName: null, signaturePosition: null },
+      {
+        roleCode: 'RESULT_NOTICE',
+        actorName: 'นาย สมชาย ใจดี',
+        signatureName: 'สมชาย ใจดี',
+        signaturePosition: 'วิศวกรปฏิบัติการ',
+      },
+      { roleCode: 'APPROVER', signatureName: null, signaturePosition: null },
+    ]);
+    await workflowAction(id, actor.centralDirector, 'APPROVE').expect(200);
+    const detail = await reportDetail(id, actor.operator).expect(200);
+    expect(detail.body.data.steps[2]).toMatchObject({
+      roleCode: 'APPROVER',
+      actorName: 'นางสาว สุภา ทดสอบ',
+      signatureName: 'สุภา ทดสอบ',
+      signaturePosition: 'ผู้อำนวยการ',
+      status: 'APPROVED',
+      isCurrent: false,
+      decidedAt: expect.any(String),
+    });
+  });
+
+  it.each([
+    ['ภาคกลาง', '2109', 'poms.support@diw.mail.go.th'],
+    ['ภาคตะวันออก', '5002', 'eimc_eirw@diw.mail.go.th'],
+    ['ภาคตะวันตก', '5101', 'wimc@diw.mail.go.th'],
+    ['ภาคตะวันออกเฉียงเหนือ', '5301', 'neirw@diw.mail.go.th'],
+    ['ภาคใต้', '5201', 'diw.sier@gmail.com'],
+    ['ภาคเหนือ', '5401', 'nimc.poms@diw.mail.go.th'],
+  ])(
+    'selects the notice contact for %s from the report province',
+    async (region, extension, email) => {
+      const location = region === central.region ? central : regional;
+      fixture.execute('UPDATE provinces SET region = ? WHERE name_th = ?', [
+        region,
+        location.province,
+      ]);
+      const id = await submitReport(location);
+      const response = await reportDetail(id, actor.operator).expect(200);
+      expect(response.body.data.regionName).toBe(region);
+      expect(response.body.data.resultNoticeContact).toEqual({
+        name:
+          region === central.region
+            ? 'กลุ่มเฝ้าระวังและเตือนภัยมลพิษโรงงาน'
+            : 'ศูนย์วิจัยและเตือนภัยมลพิษโรงงาน' + region,
+        phone: '02-430-6312',
+        extension,
+        email,
+      });
+    },
+  );
 });
 
 describe('BOD/COD central approval over HTTP', () => {
@@ -779,6 +1059,26 @@ function seedHistoricalReview(id: number) {
       'ผลการทบทวนเดิม',
       '2026-10-02T09:00:00.000Z',
     ],
+  );
+}
+
+function setSigner(
+  user: Actor,
+  title: string,
+  first: string,
+  last: string,
+  position: string,
+  level: string | null,
+) {
+  fixture.execute('UPDATE users SET prename_th = ?, first_name = ?, last_name = ? WHERE id = ?', [
+    title,
+    first,
+    last,
+    user.id,
+  ]);
+  fixture.execute(
+    'INSERT INTO officer_profiles (user_id, line_name_th, level_name_th) VALUES (?, ?, ?)',
+    [user.id, position, level],
   );
 }
 

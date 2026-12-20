@@ -448,6 +448,13 @@ describe('BOD/COD deviation report routes', () => {
         },
       ],
       attachments: [],
+      regionName: 'ภาคเหนือ',
+      resultNoticeContact: {
+        name: 'ศูนย์วิจัยและเตือนภัยมลพิษโรงงานภาคเหนือ',
+        phone: '02-430-6312',
+        extension: '5401',
+        email: 'nimc.poms@diw.mail.go.th',
+      },
       resultNotice: null,
       currentStep: {
         stepNo: 1,

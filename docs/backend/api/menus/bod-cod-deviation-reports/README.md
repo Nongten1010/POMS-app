@@ -20,6 +20,14 @@ permission code, alias ที่ frontend ใช้, และ scope keyword ท
 6. ส่งแบบแจ้งผลที่บันทึกแล้วด้วย `APPROVE` ที่ขั้น `RESULT_NOTICE` ทั้งสองสายจะเข้าสู่ `WAITING_APPROVAL` ผอ.กฝม. อนุมัติส่วนกลาง และ ผอ.ศูนย์ฯ อนุมัติส่วนภูมิภาค โดยใช้ `APPROVE` ที่ขั้น `APPROVER`
 7. เมื่อถูกขอแก้ไข ผู้ประกอบการส่งข้อมูลทั้งฉบับใหม่ผ่าน `PUT /:id/resubmission`
 
+**แบบแจ้งผล BOD/COD** อ่านรายละเอียดล่าสุดก่อนแสดงตัวอย่างหรือสร้าง PDF ใช้ [คู่มือผู้ลงนามและข้อมูลติดต่อสำหรับ Frontend และ QA](./result-notice-frontend.md) เมื่อต้องจัดวางชื่อ ตำแหน่ง และข้อมูลติดต่อท้ายเอกสาร
+
+```bash
+curl --request GET \
+  --url '<BASE_URL>/api/v1/bod-cod-deviation-reports/<REPORT_ID>' \
+  --header 'Authorization: Bearer <ACCESS_TOKEN>'
+```
+
 **ค่าจากเครื่องมือ (M)** ส่ง `measurements[].deviceValueMgL` เป็นข้อความจากช่องกรอก เช่น `"4.0"` ทั้งตอนสร้างและส่งแก้ไข เมื่อเปิดรายงานหรือสร้าง PDF ให้แสดง `deviceValueMgLText` จากรายละเอียด และใช้ `deviceValueMgL` ที่เป็นตัวเลขสำหรับคำนวณ
 
 ดู[คู่มือส่งต่อทีม Frontend และ QA](../../../guides/frontend-handoffs/bod-cod-device-precision/README.md) สำหรับตัวอย่างการแก้ฟอร์ม การอ่านค่ากลับ และการตรวจ PDF หลังส่งรายงาน
@@ -428,7 +436,16 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
 | `deviceValueMgL` | number | ค่าจากเครื่องมือ หน่วย `mg/l` สำหรับคำนวณ เช่น `4` |
 | `deviceValueMgLText` | string | ค่าที่แสดงบนรายงาน เช่น `"4.0"` หรือ `"4.00"` หากไม่มีข้อความต้นฉบับ เช่น รายงานก่อน migration `0165` จะคืนค่าตัวเลขในรูปข้อความ เช่น `"4"` โดยไม่เติมศูนย์ย้อนหลัง |
 
-ข้อมูลผู้ดำเนินการในแต่ละขั้นตอน:
+| ฟิลด์ใน `data` ของรายละเอียดรายงาน | ชนิด | การใช้งาน |
+| --- | --- | --- |
+| `regionName` | string \| null | ภาคจาก `provinces.region` ของจังหวัดที่บันทึกกับรายงาน คืน `null` เมื่อระบุภาคไม่ได้ |
+| `resultNoticeContact` | object \| null | หน่วยงานสำหรับท้ายแบบแจ้งผล สาย `CENTRAL` ใช้กลุ่มส่วนกลาง สาย `REGIONAL` ใช้ศูนย์ตามภาคของรายงาน หากหาศูนย์ที่ตรงกันไม่ได้จะคืน `null` |
+| `resultNoticeContact.name` | string | ชื่อหน่วยงานเต็มพร้อมชื่อภาคเมื่อเป็นศูนย์ภูมิภาค |
+| `resultNoticeContact.phone` | string | เบอร์โทรศัพท์พร้อมขีดคั่น |
+| `resultNoticeContact.extension` | string | หมายเลขต่อ แสดงหลังคำว่า “ต่อ” |
+| `resultNoticeContact.email` | string | อีเมลของหน่วยงาน |
+
+ข้อมูลผู้ดำเนินการในแต่ละขั้นตอน
 
 | Field | Type | ความหมาย |
 | --- | --- | --- |
@@ -436,11 +453,18 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
 | `steps[].roleCode` | string | ประเภทของขั้น ใช้ร่วมกับ `roleLabel` และ `isCurrent` เมื่อแสดงผู้ทำงานและประวัติ |
 | `steps[].roleLabel` | string | ชื่อตำแหน่งและหน้าที่ของขั้น สำหรับ `CENTRAL` ใช้ค่าที่บันทึกไว้ในรายงานฉบับนั้น |
 | `steps[].actorUserId` | integer \| null | รหัสผู้ดำเนินการของขั้นตอนนั้น |
-| `steps[].actorName` | string \| null | ชื่อผู้อนุมัติหรือผู้ดำเนินการของขั้นตอนนั้น ใช้ชื่อที่บันทึกไว้ก่อน หากว่างจะอ่านคำนำหน้า ชื่อ และนามสกุลจาก `users` ตาม `actorUserId`; trim แต่ละส่วนและเชื่อมด้วยช่องว่าง หากไม่มีชื่อใช้ `username` |
+| `steps[].actorName` | string \| null | ชื่อผู้อนุมัติหรือผู้ดำเนินการของขั้นตอนนั้น ใช้ชื่อที่บันทึกขณะลงนามก่อน รายงานเก่าที่ไม่มีชื่อจะอ่านคำนำหน้า ชื่อ และนามสกุลจาก `users` ตาม `actorUserId` หากไม่มีชื่อใช้ `username` เฉพาะในประวัติ |
+| `steps[].signatureName` | string \| null | ชื่อและนามสกุลสำหรับบรรทัดลงชื่อโดยไม่มีคำนำหน้า บรรทัดในวงเล็บใช้ `actorName` เฉพาะเมื่อมี `signatureName` ถ้าขาดชื่อให้เว้นว่างทั้งสองบรรทัด |
+| `steps[].signaturePosition` | string \| null | ตำแหน่ง (`lineNameTh`) ต่อด้วยระดับ (`levelNameTh`) โดยไม่เว้นวรรค เช่น วิศวกรปฏิบัติการ ถ้าไม่มีระดับให้ใช้ตำแหน่งอย่างเดียว |
+| `steps[].isCurrent` | boolean | เป็นขั้นที่กำลังดำเนินการอยู่หรือไม่ |
 | `steps[].status` | string | สถานะขั้นตอน เช่น `APPROVED`, `PENDING` หรือ `WAITING` |
 | `steps[].decidedAt` | string \| null | วันเวลาที่ดำเนินการ รูปแบบ ISO 8601 |
 
 `actorName` มี key เสมอและคืน `null` เมื่อยังไม่มีผู้ดำเนินการ หรือไม่มีทั้งชื่อที่บันทึกไว้และชื่อผู้ใช้ที่ค้นหาได้ โดยยังคง step และ `actorUserId` เดิม รายงานเก่าที่มี `actorUserId` แต่ไม่มีชื่อจะอ่านชื่อได้ทันทีโดยไม่ต้องอนุมัติซ้ำ ชื่อที่อ่านจาก `users` อาจเปลี่ยนตามข้อมูลผู้ใช้ ส่วน `currentStep` ใช้ข้อมูลเดียวกับสมาชิกของ `steps[]`
+
+`signatureName` และ `signaturePosition` ใช้กับขั้น `RESULT_NOTICE` (ผู้ตรวจสอบ), `APPROVER` (ผู้อนุมัติ) และ `REVIEWER` (ผู้ทบทวนในประวัติเดิม) เมื่อ `status === "APPROVED"` และ `isCurrent === false` เท่านั้น ขั้นอื่นคืน `null` ทั้งคู่ ระบบเก็บข้อมูลผู้ลงนามขณะส่งแบบแจ้งผลหรืออนุมัติ สำหรับประวัติเดิมที่บันทึกข้อมูลไว้ไม่ครบ ระบบใช้ข้อมูลที่บันทึกไว้ก่อนแล้วจึงอ่านข้อมูลเจ้าหน้าที่ปัจจุบัน ข้อมูลจากบัญชีปัจจุบันอาจต่างจากวันลงนาม ใช้ตำแหน่งตามหน้าจัดการเจ้าหน้าที่ โดยเลือกค่าแรกที่มีข้อมูลจาก `lineNameTh`, `positionTypeTh` และ `mposition` ก่อนต่อระดับ หากไม่มีตำแหน่งจะคืน `null` แม้มีระดับ
+
+เมื่อขั้นลงนามหลัง migration `0166` ไม่มีชื่อจริง ระบบจะคงช่องลงชื่อว่างแม้มีการเพิ่มชื่อในโปรไฟล์ภายหลัง หากต้องส่งแบบใหม่หลังถูกส่งกลับ ขั้นที่เริ่มใหม่จะใช้ข้อมูลผู้ลงนามรอบใหม่
 
 ```json
 {
@@ -454,6 +478,15 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
     "selectedParameterCode": "BOD",
     "selectedParameterLabel": "BOD (mg/l)",
     "statusCode": "WAITING_RESULT_NOTICE",
+    "approvalTrack": "REGIONAL",
+    "provinceName": "กาญจนบุรี",
+    "regionName": "ภาคตะวันตก",
+    "resultNoticeContact": {
+      "name": "ศูนย์วิจัยและเตือนภัยมลพิษโรงงานภาคตะวันตก",
+      "phone": "02-430-6312",
+      "extension": "5101",
+      "email": "wimc@diw.mail.go.th"
+    },
     "measurements": [
       {
         "id": 1,
@@ -479,6 +512,8 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
       "status": "PENDING",
       "actorUserId": null,
       "actorName": null,
+      "signatureName": null,
+      "signaturePosition": null,
       "decidedAt": null,
       "isCurrent": true
     },
@@ -491,6 +526,8 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
         "status": "APPROVED",
         "actorUserId": 77,
         "actorName": "นาย สมชาย ใจดี",
+        "signatureName": null,
+        "signaturePosition": null,
         "decidedAt": "2026-09-01T10:00:00.000Z",
         "isCurrent": false
       },
@@ -502,6 +539,8 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
         "status": "PENDING",
         "actorUserId": null,
         "actorName": null,
+        "signatureName": null,
+        "signaturePosition": null,
         "decidedAt": null,
         "isCurrent": true
       },
@@ -513,6 +552,8 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
         "status": "WAITING",
         "actorUserId": null,
         "actorName": null,
+        "signatureName": null,
+        "signaturePosition": null,
         "decidedAt": null,
         "isCurrent": false
       }
@@ -559,6 +600,8 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
       "status": "PENDING",
       "actorUserId": null,
       "actorName": null,
+      "signatureName": null,
+      "signaturePosition": null,
       "isCurrent": true
     },
     "allowedActions": []
@@ -600,6 +643,8 @@ Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_e
 }
 ```
 
+`inspectorName` และ `inspectorPosition` ยังคงเป็นข้อมูลฟอร์ม การแสดงผู้ลงนามให้อ่านจากขั้นที่เสร็จแล้วใน [รายละเอียดรายงาน](#รายละเอียดรายงาน) ห้ามเพิ่ม `signatureName`, `signaturePosition`, `regionName` หรือ `resultNoticeContact` ลงในคำขอบันทึก
+
 Response `200 OK` เป็น workflow response และเพิ่ม `resultNotice` ที่มี `id`, `reportId`, input fields, `updatedBy`, `updatedAt`
 
 ## สถานะและ workflow
@@ -623,7 +668,7 @@ Response `200 OK` เป็น workflow response และเพิ่ม `resul
 
 - ใช้ `approvalTrack` ของรายงานเพื่อเลือกสายงาน ใช้ `currentStep`, `roleCode`, `roleLabel` และ `allowedActions` จากรายละเอียดล่าสุดเพื่อเปิดปุ่มและส่งคำสั่ง ขั้นอนุมัติส่วนกลางอาจอยู่ลำดับ 3 หรือ 4 ตามที่มาของรายงาน `CANCEL` เรียกผ่าน `/cancel` แยกต่างหาก
 - คิว `WAITING_APPROVAL` ส่วนกลางแสดงให้ ผอ.กฝม. ตามสิทธิ์ของบัญชี ปุ่มส่งแบบแจ้งผลกับปุ่มอนุมัติใช้ชื่อและข้อความยืนยันตามขั้นจริง จุดแจ้งงานบน Sidebar ใช้ [กติกา Menu Badge](../../shared/menu-badges/README.md#สถานะงานคำขอ)
-- ตัวอย่างแบบแจ้งผลและ PDF ส่วนกลางใช้ผู้ตรวจสอบและ ผอ.กฝม. เป็นผู้อนุมัติ อ่านชื่อตำแหน่งจาก `steps[].roleLabel` และชื่อผู้ดำเนินการจาก `steps[].actorName` ของขั้นที่เสร็จแล้ว สำหรับรายงานเดิมให้แสดงตำแหน่งผู้ทบทวนและผู้อนุมัติตามขั้นที่บันทึกจริง
+- ตัวอย่างแบบแจ้งผลและ PDF ใช้ข้อมูลจาก `steps[]` และ `resultNoticeContact` ตาม[คู่มือแสดงผู้ลงนามและข้อมูลติดต่อ](./result-notice-frontend.md) งานส่วนกลางใหม่แสดงผู้ตรวจสอบและผู้อนุมัติ ส่วนงานเดิมแสดงผู้ทบทวนเฉพาะเมื่อมีประวัติการทบทวนที่เสร็จแล้ว
 - ก่อนเปิดใช้ ให้ประสานการเปลี่ยน Backend, migration และ Frontend ในรอบเดียวกัน เพราะหน้าเดิมรอ `WAITING_REVIEW` สำหรับ ผอ.กฝม. และจะเปิดปุ่มอนุมัติส่วนกลางจาก `WAITING_APPROVAL` ไม่ได้ ตรวจคิว ปุ่ม การส่งคำสั่ง และ PDF ทั้งสองสายหลังเปลี่ยนเวอร์ชัน
 
 ## Errors
@@ -690,10 +735,12 @@ GROUP BY r.province_name, p.region, r.approval_track, r.status;
 | Validators | [`bod-cod-deviation-reports.validator.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-deviation-reports.validator.ts) |
 | Public types | [`bod-cod-deviation-reports.types.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-deviation-reports.types.ts) |
 | Repository | [`bod-cod-deviation-reports.repository.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-deviation-reports.repository.ts) |
+| ข้อมูลผู้ลงนามและหน่วยงานติดต่อ | [กติกาแบบแจ้งผล](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-result-notice.ts), [ทดสอบ API](../../../../../backend/tests/unit/bod-cod-central-approval.api.test.ts) |
 | Runtime OpenAPI | [`poms.openapi.ts`](../../../../../backend/src/modules/api-docs/poms.openapi.ts) |
 | Migration สายอนุมัติส่วนกลาง | [`0160_switch_bod_cod_central_final_approval.ts`](../../../../../backend/src/db/migrations/0160_switch_bod_cod_central_final_approval.ts) |
 | Migration แก้สายงานของรายงานค้าง | [`0162_align_open_bod_cod_central_approval_tracks.ts`](../../../../../backend/src/db/migrations/0162_align_open_bod_cod_central_approval_tracks.ts), [เทส migration](../../../../../backend/tests/unit/bod-cod-central-track-alignment.migration.test.ts) |
 | เก็บค่าจากเครื่องมือตามที่กรอก | รัน [`0165_preserve_bod_cod_device_value_text.ts`](../../../../../backend/src/db/migrations/0165_preserve_bod_cod_device_value_text.ts) ก่อนใช้ backend รุ่นนี้ เพื่อเพิ่ม `device_value_mg_l_text` โดยคงค่าตัวเลขและสูตรเดิม |
+| ข้อมูลผู้ลงนามในแบบแจ้งผล | รัน [Migration เก็บข้อมูลผู้ลงนาม](../../../../../backend/src/db/migrations/0166_add_bod_cod_signature_snapshot.ts) ก่อนใช้ Backend รุ่นนี้ ระบบเก็บข้อมูลเมื่อส่งแบบแจ้งผลหรืออนุมัติ โดยไม่เติมข้อมูลย้อนหลัง |
 | เทสสายอนุมัติส่วนกลาง | [HTTP workflow](../../../../../backend/tests/unit/bod-cod-central-approval.api.test.ts), [Migration](../../../../../backend/tests/unit/bod-cod-central-approval.migration.test.ts) |
 | Submission policy | [`bod-cod-report-submission-policy.ts`](../../../../../backend/src/modules/bod-cod-deviations/bod-cod-report-submission-policy.ts) |
 | Annual sequence migration | [`0124_add_bod_cod_annual_report_sequence.ts`](../../../../../backend/src/db/migrations/0124_add_bod_cod_annual_report_sequence.ts) |

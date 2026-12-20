@@ -4,6 +4,12 @@ import {
 } from '../factory-profiles/factory-profile-mode';
 import type { Knex } from 'knex';
 import { db } from '../../config/database';
+import {
+  resultNoticeContact,
+  officerSignature,
+  legacySignature,
+  type NoticeOfficerRow,
+} from './bod-cod-result-notice';
 import { loadInBatches } from '../../shared/utils/sql-batches';
 import {
   applyAssignedFactoryAccessFilter,
@@ -127,6 +133,7 @@ interface ReportTableRow {
 }
 
 interface ReportDetailRow extends ReportTableRow {
+  province_region: string | null;
   business_activity: string | null;
   address: string | null;
   wastewater_flow_m3_per_hour: number | string | null;
@@ -188,7 +195,7 @@ interface AttachmentRow {
   storage_path: string | null;
 }
 
-interface ApprovalStepRow {
+interface ApprovalStepRow extends NoticeOfficerRow {
   id: number | string;
   step_no: number | string;
   track: BodCodApprovalTrack;
@@ -197,11 +204,10 @@ interface ApprovalStepRow {
   status: BodCodApprovalStepStatus;
   actor_user_id: number | string | null;
   actor_name: string | null;
-  actor_prename_th: string | null;
-  actor_first_name: string | null;
-  actor_last_name: string | null;
   actor_username: string | null;
   actor_position: string | null;
+  signature_name: string | null;
+  signature_prename: string | null;
   decision: string | null;
   comment: string | null;
   decided_at: Date | string | null;
@@ -584,7 +590,7 @@ export const bodCodDeviationReportsRepository = {
           access,
           now,
           trx,
-          report.approval_track === 'CENTRAL' && report.current_step_role_code === 'RESULT_NOTICE',
+          report.current_step_role_code,
         );
       }
 
@@ -1052,6 +1058,7 @@ function buildReportDetailQuery(
   const builder = buildReportQuery({}, access)
     .where('r.id', id)
     .select(
+      'p.region as province_region',
       'r.business_activity',
       'r.address',
       'r.wastewater_flow_m3_per_hour',
@@ -1460,6 +1467,8 @@ function buildResetApprovalStepsForResubmissionQuery(
     actor_user_id: null,
     actor_name: null,
     actor_position: null,
+    signature_name: null,
+    signature_prename: null,
     decision: null,
     comment: null,
     decided_at: null,
@@ -1597,16 +1606,29 @@ async function updateCurrentApprovalStep(
   access: BodCodDeviationAccess,
   now: Date,
   trx: Knex.Transaction,
-  clearActorSnapshot: boolean,
+  role: BodCodApprovalRoleCode | null,
 ): Promise<void> {
+  const signing = status === 'APPROVED' && role !== null && isNoticeSigner(role);
+  const officer = signing
+    ? await trx<NoticeOfficerRow>('users as u')
+        .leftJoin('officer_profiles as op', 'op.user_id', 'u.id')
+        .where('u.id', access.actorUserId)
+        .select(...noticeOfficerColumns)
+        .first()
+    : null;
+  const signature = officer && officerSignature(officer);
   await trx('bod_cod_approval_steps')
     .where('id', stepId)
     .update({
       status,
       is_current: status === 'REVISION_REQUESTED',
       actor_user_id: access.actorUserId,
-      // A migrated central notice may have been reopened with a previous signer.
-      ...(clearActorSnapshot ? { actor_name: null, actor_position: null } : {}),
+      // A reopened notice can carry an earlier signer's details. Replace them atomically.
+      actor_name: null,
+      actor_position: signature?.signaturePosition ?? null,
+      signature_prename: signature?.prename ?? null,
+      // An empty captured name must stay blank. Only NULL permits a legacy profile lookup.
+      signature_name: signing ? (signature?.signatureName ?? '') : null,
       decision: status,
       comment: note,
       decided_at: now,
@@ -1986,12 +2008,27 @@ async function saveResultNotice(
   return saved;
 }
 
+function isNoticeSigner(role: BodCodApprovalRoleCode): boolean {
+  return role === 'RESULT_NOTICE' || role === 'APPROVER' || role === 'REVIEWER';
+}
+
+const noticeOfficerColumns = [
+  'u.prename_th as actor_prename_th',
+  'u.first_name as actor_first_name',
+  'u.last_name as actor_last_name',
+  'op.line_name_th',
+  'op.position_type_th',
+  'op.mposition',
+  'op.level_name_th',
+];
+
 async function listApprovalSteps(
   reportId: number,
   connection: Knex | Knex.Transaction = db,
 ): Promise<BodCodWorkflowStepDTO[]> {
   const rows = await connection<ApprovalStepRow>('bod_cod_approval_steps as s')
     .leftJoin('users as u', 'u.id', 's.actor_user_id')
+    .leftJoin('officer_profiles as op', 'op.user_id', 'u.id')
     .where('s.report_id', reportId)
     .whereNull('s.deleted_at')
     .select(
@@ -2003,11 +2040,11 @@ async function listApprovalSteps(
       's.status',
       's.actor_user_id',
       's.actor_name',
-      'u.prename_th as actor_prename_th',
-      'u.first_name as actor_first_name',
-      'u.last_name as actor_last_name',
+      ...noticeOfficerColumns,
       'u.username as actor_username',
       's.actor_position',
+      's.signature_name',
+      's.signature_prename',
       's.decision',
       's.comment',
       's.decided_at',
@@ -2130,9 +2167,12 @@ function toReportDetailDTO(
   scope: BodCodDeviationAccess['scope'],
 ): BodCodDeviationReportDetailDTO {
   const base = toReportDTO(row, scope, statusHistory);
+  const regionName = row.province_region?.trim() || null;
   const currentStep = currentWorkflowStep(steps);
   return {
     ...base,
+    regionName,
+    resultNoticeContact: resultNoticeContact(row.approval_track, regionName),
     businessActivity: row.business_activity,
     factoryAddress: row.address,
     wastewaterFlowM3PerHour: toNumberOrNull(row.wastewater_flow_m3_per_hour),
@@ -2209,6 +2249,21 @@ function toResultNoticeDTO(row: ResultNoticeRow): BodCodResultNoticeDTO {
 }
 
 function toApprovalStepDTO(row: ApprovalStepRow): BodCodWorkflowStepDTO {
+  const hasSnapshot = row.signature_name != null;
+  const actorName = hasSnapshot
+    ? row.signature_name
+      ? [row.signature_prename, row.signature_name].filter(Boolean).join(' ')
+      : row.actor_username?.trim() || null
+    : row.actor_name?.trim() ||
+      displayUserName({
+        prename: row.actor_prename_th?.trim() || null,
+        firstName: row.actor_first_name?.trim() || null,
+        lastName: row.actor_last_name?.trim() || null,
+        username: row.actor_username?.trim() || null,
+      });
+  const signature = hasSnapshot
+    ? { signatureName: row.signature_name || null, signaturePosition: row.actor_position }
+    : legacySignature(row);
   return {
     id: Number(row.id),
     stepNo: Number(row.step_no),
@@ -2219,15 +2274,11 @@ function toApprovalStepDTO(row: ApprovalStepRow): BodCodWorkflowStepDTO {
         : (approvalStepRoleLabel(row.track, Number(row.step_no)) ?? row.role_label),
     status: row.status,
     actorUserId: toNumberOrNull(row.actor_user_id),
-    actorName:
-      row.actor_name?.trim() ||
-      displayUserName({
-        prename: row.actor_prename_th?.trim() || null,
-        firstName: row.actor_first_name?.trim() || null,
-        lastName: row.actor_last_name?.trim() || null,
-        username: row.actor_username?.trim() || null,
-      }),
+    actorName,
     actorPosition: row.actor_position,
+    ...(row.status === 'APPROVED' && !row.is_current && isNoticeSigner(row.role_code)
+      ? signature
+      : { signatureName: null, signaturePosition: null }),
     decision: row.decision,
     comment: row.comment,
     decidedAt: toDateTimeString(row.decided_at),

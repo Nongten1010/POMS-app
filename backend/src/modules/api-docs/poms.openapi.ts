@@ -3766,6 +3766,8 @@ const componentSchemas: Record<string, OpenApiObject> = {
       'status',
       'actorUserId',
       'actorName',
+      'signatureName',
+      'signaturePosition',
       'isCurrent',
     ],
     properties: {
@@ -3795,10 +3797,24 @@ const componentSchemas: Record<string, OpenApiObject> = {
         type: 'string',
         nullable: true,
         description:
-          'ชื่อผู้ดำเนินการของ step: ใช้ actor_name ที่บันทึกไว้ก่อน หากว่างใช้คำนำหน้า ชื่อ และนามสกุลจาก users ตาม actorUserId ณ เวลาอ่าน โดย trim แต่ละส่วน; หากไม่มีชื่อใช้ username และคืน null เมื่อไม่มีผู้ดำเนินการหรือไม่พบชื่อ ชื่อที่อ่านจาก users อาจเปลี่ยนตามข้อมูลผู้ใช้',
+          'ชื่อผู้ดำเนินการรวมคำนำหน้า ใช้ในวงเล็บเมื่อมี signatureName ใช้ชื่อที่บันทึกไว้ก่อน หากขาดให้อ่านจาก users ตาม actorUserId ชื่อที่อ่านจากบัญชีอาจเปลี่ยนได้ หากมีเพียง username ให้ใช้แสดงประวัติเท่านั้น คืน null เมื่อไม่พบผู้ดำเนินการหรือชื่อ',
         example: 'นาย สมชาย ใจดี',
       },
       actorPosition: { type: 'string', nullable: true },
+      signatureName: {
+        type: 'string',
+        nullable: true,
+        description:
+          'ชื่อและนามสกุลไม่มีคำนำหน้าสำหรับบรรทัดลงชื่อของผู้ตรวจสอบ (RESULT_NOTICE) ผู้อนุมัติ (APPROVER) และผู้ทบทวนเดิม (REVIEWER) เฉพาะขั้น APPROVED ที่ isCurrent เป็น false หากไม่เข้าเงื่อนไขหรือไม่มีชื่อให้คืน null ห้ามใช้ username แทนชื่อ',
+        example: 'สมชาย ใจดี',
+      },
+      signaturePosition: {
+        type: 'string',
+        nullable: true,
+        description:
+          'ตำแหน่งของผู้ลงนามต่อด้วยระดับโดยไม่เว้นวรรค (lineNameTh + levelNameTh) ถ้าไม่มีระดับใช้ตำแหน่งอย่างเดียว ใช้เงื่อนไขขั้นเดียวกับ signatureName หากไม่เข้าเงื่อนไขหรือไม่มีตำแหน่งให้คืน null',
+        example: 'วิศวกรปฏิบัติการ',
+      },
       decision: { type: 'string', nullable: true },
       comment: { type: 'string', nullable: true },
       decidedAt: { type: 'string', format: 'date-time', nullable: true },
@@ -3806,13 +3822,15 @@ const componentSchemas: Record<string, OpenApiObject> = {
     },
     example: {
       id: 1,
-      stepNo: 1,
-      roleCode: 'INSPECTOR',
-      roleLabel: 'เจ้าหน้าที่ศูนย์เฝ้าฯ 5 ศูนย์ (ตรวจสอบความถูกต้อง)',
+      stepNo: 2,
+      roleCode: 'RESULT_NOTICE',
+      roleLabel: 'เจ้าหน้าที่ศูนย์เฝ้าฯ 5 ศูนย์ (บันทึก/แก้ไขแบบแจ้งผล)',
       status: 'APPROVED',
       actorUserId: 77,
       actorName: 'นาย สมชาย ใจดี',
-      actorPosition: null,
+      actorPosition: 'วิศวกรปฏิบัติการ',
+      signatureName: 'สมชาย ใจดี',
+      signaturePosition: 'วิศวกรปฏิบัติการ',
       decision: 'APPROVED',
       comment: null,
       decidedAt: '2026-09-01T10:00:00.000Z',
@@ -3865,6 +3883,29 @@ const componentSchemas: Record<string, OpenApiObject> = {
     properties: {
       id: { type: 'integer', minimum: 1 },
       reportNo: schemaRef('BodCodReportNo'),
+      regionName: {
+        type: 'string',
+        nullable: true,
+        readOnly: true,
+        description:
+          'เฉพาะ GET /bod-cod-deviation-reports/{id} ภาคที่ค้นจากจังหวัดที่บันทึกกับรายงาน คืน null เมื่อไม่พบภาค',
+        example: 'ภาคตะวันออก',
+      },
+      resultNoticeContact: {
+        type: 'object',
+        nullable: true,
+        readOnly: true,
+        additionalProperties: false,
+        description:
+          'เฉพาะ GET /bod-cod-deviation-reports/{id} ข้อมูลติดต่อท้ายแบบแจ้งผล สาย CENTRAL ใช้กลุ่มเฝ้าระวังและเตือนภัยมลพิษโรงงาน สาย REGIONAL ใช้ศูนย์ตาม regionName จาก 5 ภูมิภาค คืน null หากระบุศูนย์ไม่ได้',
+        required: ['name', 'phone', 'extension', 'email'],
+        properties: {
+          name: { type: 'string', example: 'ศูนย์วิจัยและเตือนภัยมลพิษโรงงานภาคตะวันออก' },
+          phone: { type: 'string', example: '02-430-6312' },
+          extension: { type: 'string', example: '5002' },
+          email: { type: 'string', format: 'email', example: 'eimc_eirw@diw.mail.go.th' },
+        },
+      },
       measurements: {
         type: 'array',
         items: schemaRef('BodCodMeasurement'),
@@ -3900,7 +3941,8 @@ const componentSchemas: Record<string, OpenApiObject> = {
       steps: {
         type: 'array',
         items: schemaRef('BodCodWorkflowStep'),
-        description: 'ขั้นตอนของรายงานเรียงตาม stepNo พร้อม actorName ของผู้ดำเนินการแต่ละขั้นตอน',
+        description:
+          'ขั้นตอนเรียงตาม stepNo พร้อม actorName ระบบเก็บชื่อและตำแหน่ง ณ เวลาลงนาม หากรายงานเก่าขาดข้อมูล ระบบอาจใช้ข้อมูลผู้ดำเนินการจากโปรไฟล์ปัจจุบัน',
       },
       allowedActions: {
         type: 'array',
@@ -7122,6 +7164,8 @@ const extraPaths: Record<string, OpenApiObject> = {
         'ต้องมี bod_cod_errors:view และรายงานอยู่ใน data scope ของผู้ใช้ คืน steps[].actorName เป็นชื่อผู้ดำเนินการแต่ละขั้นตอน (string หรือ null) สำหรับ CENTRAL ใช้ steps[].roleLabel ที่บันทึกไว้ currentStep ใช้ข้อมูลขั้นตอนเดียวกับ steps ใช้ allowedActions ล่าสุดของบัญชีผู้เรียกประกอบการแสดงปุ่ม',
       parameters: [idParameter],
       successSchema: schemaRef('BodCodReportResponse'),
+      successDescription:
+        'รายละเอียดรายงานมี regionName และ resultNoticeContact เสมอ ทั้งสองฟิลด์อาจเป็น null แบบแจ้งผลใช้ steps[].signatureName ในบรรทัดลงชื่อ เก็บคำนำหน้าในวงเล็บด้วย actorName และพิมพ์ตำแหน่งจาก signaturePosition',
     }),
   },
   '/bod-cod-deviation-reports/{id}/resubmission': {
