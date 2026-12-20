@@ -435,17 +435,47 @@ export function getBodCodInspectorPosition(report = {}) {
   return `เจ้าหน้าที่ กฝม. ${region || 'ภาค...'}`
 }
 
-export function getBodCodResultNoticeSigners(report = {}) {
+function hasNoticeSnapshot(report) {
+  return report.resultNoticeContact !== undefined || report.steps?.some?.(
+    (step) => step?.signatureName !== undefined || step?.signaturePosition !== undefined,
+  )
+}
+
+export function getBodCodResultNoticeSigners(report = {}, layout = getBodCodNoticeSignatureLayout(report)) {
   const steps = Array.isArray(report.steps) ? report.steps : []
+  const snapshot = hasNoticeSnapshot(report)
+  const positions = snapshot ? null : {
+    RESULT_NOTICE: getBodCodInspectorPosition(report),
+    REVIEWER: layout.reviewerPosition,
+    APPROVER: layout.approverPosition,
+  }
   return Object.fromEntries(['RESULT_NOTICE', 'REVIEWER', 'APPROVER'].map((role) => {
-    const step = steps.find((item) => item?.roleCode === role && item.status === 'APPROVED' && item.isCurrent !== true)
-    return [role, { name: String(step?.actorName ?? '').trim(), date: step?.decidedAt }]
+    const step = steps.find((item) => item?.roleCode === role && item.status === 'APPROVED'
+      && (snapshot ? item.isCurrent === false : item.isCurrent !== true))
+    const actorName = String(step?.actorName ?? '').trim()
+    const name = snapshot ? String(step?.signatureName ?? '').trim() : actorName
+    const position = snapshot ? String(step?.signaturePosition ?? '').trim() : positions[role]
+    const date = formatBodCodDate(step?.decidedAt)
+    return [role, { name, fullName: name ? actorName : '', position, date: date === '-' ? '' : date }]
   }))
+}
+
+export function getBodCodNoticeContactLines(report) {
+  if (report.resultNoticeContact === undefined) return null
+  const { name, phone, extension, email } = report.resultNoticeContact ?? {}
+  return [
+    name,
+    phone && `หมายเลขโทรศัพท์ : ${phone}${extension ? ' ต่อ ' + extension : ''}`,
+    email && `ไปรษณีย์อิเล็กทรอนิกส์ : ${email}`,
+  ].filter(Boolean)
 }
 
 export function getBodCodNoticeSignatureLayout(report = {}) {
   const central = isCentralRegionReportValue(report)
   const steps = Array.isArray(report.steps) ? report.steps : []
+  if (hasNoticeSnapshot(report)) {
+    return { legacy: steps.some((step) => step?.roleCode === 'REVIEWER' && step.status === 'APPROVED' && step.isCurrent === false) }
+  }
   const legacy = central && steps.some((step) => step.roleCode === 'REVIEWER' && step.status === 'APPROVED')
   const position = (role, fallback) => {
     const step = steps.find((item) => item.roleCode === role && item.status === 'APPROVED')
@@ -471,7 +501,6 @@ function getResultNoticeValues(report = {}) {
     checkedParameters,
     reviewResult: resultNotice.reviewResult ?? '',
     comment: resultNotice.comment ?? '',
-    inspectorPosition: getBodCodInspectorPosition(report),
   }
 }
 
@@ -629,22 +658,21 @@ function drawResultNoticeBody(layout, report = {}) {
     size: titleSize,
   })
 
-  const signatureTop = isCentral ? 330 : 258
-  const signers = getBodCodResultNoticeSigners(report)
   const signatureLayout = getBodCodNoticeSignatureLayout(report)
+  const signatureTop = isCentral || signatureLayout.legacy ? 330 : 258
+  const signers = getBodCodResultNoticeSigners(report, signatureLayout)
+  drawResultNoticeSignature(layout, x + 72, signatureTop, 'ผู้ตรวจสอบ', signers.RESULT_NOTICE)
   if (signatureLayout.legacy) {
-    drawResultNoticeSignature(layout, x + 72, signatureTop, 'ผู้ตรวจสอบ', signers.RESULT_NOTICE.name, notice.inspectorPosition, signers.RESULT_NOTICE.date)
-    drawResultNoticeSignature(layout, x + 300, signatureTop, 'ผู้ทบทวน', signers.REVIEWER.name, signatureLayout.reviewerPosition, signers.REVIEWER.date)
-    drawResultNoticeSignature(layout, x + 186, signatureTop - 102, 'ผู้อนุมัติ', signers.APPROVER.name, signatureLayout.approverPosition, signers.APPROVER.date)
+    drawResultNoticeSignature(layout, x + 300, signatureTop, 'ผู้ทบทวน', signers.REVIEWER)
+    drawResultNoticeSignature(layout, x + 186, signatureTop - 102, 'ผู้อนุมัติ', signers.APPROVER)
   } else {
-    drawResultNoticeSignature(layout, x + 72, signatureTop, 'ผู้ตรวจสอบ', signers.RESULT_NOTICE.name, notice.inspectorPosition, signers.RESULT_NOTICE.date)
-    drawResultNoticeSignature(layout, x + 300, signatureTop, 'ผู้อนุมัติ', signers.APPROVER.name, signatureLayout.approverPosition, signers.APPROVER.date)
+    drawResultNoticeSignature(layout, x + 300, signatureTop, 'ผู้อนุมัติ', signers.APPROVER)
   }
 
-  drawResultNoticeContact(layout, isCentral, x, right, 114)
+  drawResultNoticeContact(layout, isCentral, x, right, 114, getBodCodNoticeContactLines(report))
 }
 
-function drawResultNoticeSignature(layout, x, y, role, name = '', position = '', date) {
+function drawResultNoticeSignature(layout, x, y, role, { name, fullName, position, date }) {
   const width = 160
   const centerX = x + (width / 2)
   const size = textSizes.body
@@ -653,31 +681,31 @@ function drawResultNoticeSignature(layout, x, y, role, name = '', position = '',
   layout.drawText('(', x - 6, y - 22, { size })
   layout.drawDottedLine(x, x + width, y - 20)
   layout.drawText(')', x + width + 4, y - 22, { size })
-  if (name) {
-    const nameWidth = layout.textWidth(name, size)
-    const nameSize = nameWidth > width ? size * width / nameWidth : size
-    const nameX = centerX - layout.textWidth(name, nameSize) / 2
-    layout.drawText(name, nameX, y + 2, { size: nameSize })
-    layout.drawText(name, nameX, y - 18, { size: nameSize })
+  const drawCentered = (text, baseline) => {
+    if (!text) return
+    const fittedSize = size * Math.min(1, width / layout.textWidth(text, size))
+    layout.drawText(text, centerX - layout.textWidth(text, fittedSize) / 2, baseline, { size: fittedSize })
   }
+  drawCentered(name, y + 2)
+  drawCentered(fullName, y - 18)
   layout.drawText('ตำแหน่ง', x - 45, y - 43, { size })
   layout.drawDottedLine(x, x + width, y - 42)
-  if (position) {
-    const positionWidth = layout.textWidth(position, size)
-    const positionSize = positionWidth > width ? size * width / positionWidth : size
-    const fittedWidth = layout.textWidth(position, positionSize)
-    layout.drawText(position, centerX - (fittedWidth / 2), y - 40, { size: positionSize })
-  }
+  drawCentered(position, y - 40)
   const roleWidth = layout.textWidth(role, size, true)
   layout.drawText(role, centerX - (roleWidth / 2), y - 64, { size, bold: true })
-  const dateText = formatBodCodDate(date)
-  const dateWidth = layout.textWidth(dateText, size)
-  layout.drawText(dateText, centerX - (dateWidth / 2), y - 84, { size })
+  drawCentered(date, y - 84)
 }
 
-function drawResultNoticeContact(layout, isCentral, x, right, y) {
+function drawResultNoticeContact(layout, isCentral, x, right, y, lines) {
   const size = textSizes.body
   layout.drawText('สอบถามข้อมูลเพิ่มเติมได้ที่', x, y, { size, bold: true })
+  if (lines !== null) {
+    lines.forEach((line, index) => {
+      const fittedSize = size * Math.min(1, (right - x) / layout.textWidth(line, size))
+      layout.drawText(line, x, y - (index + 1) * 18, { size: fittedSize })
+    })
+    return
+  }
   const detailX = x + layout.textWidth('สอบถามข้อมูลเพิ่มเติมได้ที่ : ', size, true)
   if (isCentral) {
     layout.drawText(': ศูนย์เฝ้าระวังสิ่งแวดล้อมอุตสาหกรรม กลุ่มเฝ้าระวังและเตือนภัยมลพิษโรงงาน', detailX - 4, y, { size })

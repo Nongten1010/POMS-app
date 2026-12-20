@@ -44,7 +44,7 @@ import 'dayjs/locale/th'
 import OfficerStatisticsPanel from '../components/OfficerStatisticsPanel'
 import locationOptions from '../option/locationOptions.json'
 import { calculateBodCodErrorValue, formatBodCodStandardDeviation, getBodCodStandardDeviation } from '../utils/bodCodDeviationCriteria'
-import { createBodCodReportPdf, createBodCodResultNoticePdf, getBodCodInspectorPosition, getBodCodResultNoticeSigners, getBodCodNoticeSignatureLayout } from '../utils/bodCodReportPdf'
+import { createBodCodReportPdf, createBodCodResultNoticePdf, getBodCodNoticeContactLines, getBodCodResultNoticeSigners, getBodCodNoticeSignatureLayout } from '../utils/bodCodReportPdf'
 import { formatFactoryAddress } from '../utils/factoryAddress.mjs'
 import { countPendingBodCodReports, findPendingBodCodReport, getBodCodActions, getBodCodConflictAction, getBodCodIdentity, getBodCodParameters, getBodCodPeriod, getBodCodPeriodLabel, getBodCodSequenceLabel, getBodCodStatus, getBodCodSubmissionError, hasBodCodIdentityChanged } from '../utils/bodCodReportRules'
 import { bodCodDeviationReportsApiBaseUrl, cancelBodCodReport, readBodCodApiResponse } from '../utils/bodCodReportApi'
@@ -367,7 +367,8 @@ function mapBodCodReportDetail(detail = {}, row = {}, options = {}) {
     statusHistory: normalizeBodCodStatusHistory(detail).length ? normalizeBodCodStatusHistory(detail) : mappedRow.statusHistory,
     allowedActions: Array.isArray(detail.allowedActions) ? detail.allowedActions : [],
     currentStep: detail.currentStep ?? null,
-    steps: detail.steps ?? row.steps ?? [],
+    steps: Array.isArray(detail.steps) ? detail.steps : [],
+    resultNoticeContact: detail.resultNoticeContact,
     resultNotice: detail.resultNotice ?? row.resultNotice ?? null,
   }
 }
@@ -1463,6 +1464,8 @@ function getBodCodReportWithRegion(report = {}) {
 }
 
 function isCentralRegionReport(report = {}) {
+  if (report.approvalTrack === 'CENTRAL') return true
+  if (report.approvalTrack === 'REGIONAL') return false
   return getBodCodRegionName(report) === 'ภาคกลาง'
 }
 
@@ -1476,8 +1479,9 @@ function NoticeBoldText({ children }) {
 
 function ResultNoticePaperDocument({ report }) {
   const isCentral = isCentralRegionReport(report)
-  const signers = getBodCodResultNoticeSigners(report)
   const signatureLayout = getBodCodNoticeSignatureLayout(report)
+  const signers = getBodCodResultNoticeSigners(report, signatureLayout)
+  const contactLines = getBodCodNoticeContactLines(report)
   const noticeForm = getResultNoticeFormValues(report)
   const checkedParameters = Array.isArray(report?.resultNotice?.checkedParameters)
     ? report.resultNotice.checkedParameters
@@ -1501,23 +1505,19 @@ function ResultNoticePaperDocument({ report }) {
       {checked ? '✓' : ''}
     </Box>
   )
-  const signatureBlock = (role, stepRole, position = '') => (
-    <Box sx={{ width: 250, textAlign: 'center', fontSize: 14, lineHeight: 1.55 }}>
-      <Box sx={{ borderBottom: '1px dotted #111', minHeight: 22, overflowWrap: 'anywhere' }}>{signers[stepRole].name}</Box>
-      <Box>(
-        <Box component="span" sx={{ display: 'inline-block', minWidth: 220, borderBottom: '1px dotted #111' }}>
-          {signers[stepRole].name}
-        </Box>
+  const signatureBlock = (role, { name, fullName, position, date }) => (
+    <Box sx={{ width: 250, textAlign: 'center', fontSize: 14, lineHeight: 1.55, overflowWrap: 'anywhere' }}>
+      <Box sx={{ borderBottom: '1px dotted #111', minHeight: 22 }}>{name}</Box>
+      <Box sx={{ display: 'flex' }}>(
+        <Box component="span" sx={{ flex: 1, borderBottom: '1px dotted #111' }}>{fullName}</Box>
         )
       </Box>
-      <Box>
-        ตำแหน่ง{' '}
-        <Box component="span" sx={{ display: 'inline-block', minWidth: 150, borderBottom: '1px dotted #111' }}>
-          {role === 'ผู้ตรวจสอบ' ? getBodCodInspectorPosition(getBodCodReportWithRegion(report)) : position}
-        </Box>
+      <Box sx={{ display: 'flex', gap: 1 }}>
+        ตำแหน่ง
+        <Box component="span" sx={{ flex: 1, borderBottom: '1px dotted #111' }}>{position}</Box>
       </Box>
       <Box>{role}</Box>
-      <Box>......../........../..........</Box>
+      <Box sx={{ minHeight: 22 }}>{date}</Box>
     </Box>
   )
 
@@ -1615,22 +1615,27 @@ function ResultNoticePaperDocument({ report }) {
         {signatureLayout.legacy ? (
           <Stack spacing={4} sx={{ alignItems: 'center' }}>
             <Stack direction="row" spacing={10} sx={{ justifyContent: 'center' }}>
-              {signatureBlock('ผู้ตรวจสอบ', 'RESULT_NOTICE')}
-              {signatureBlock('ผู้ทบทวน', 'REVIEWER', signatureLayout.reviewerPosition)}
+              {signatureBlock('ผู้ตรวจสอบ', signers.RESULT_NOTICE)}
+              {signatureBlock('ผู้ทบทวน', signers.REVIEWER)}
             </Stack>
-            {signatureBlock('ผู้อนุมัติ', 'APPROVER', signatureLayout.approverPosition)}
+            {signatureBlock('ผู้อนุมัติ', signers.APPROVER)}
           </Stack>
         ) : (
           <Stack direction="row" spacing={10} sx={{ justifyContent: 'center' }}>
-            {signatureBlock('ผู้ตรวจสอบ', 'RESULT_NOTICE')}
-            {signatureBlock('ผู้อนุมัติ', 'APPROVER', signatureLayout.approverPosition)}
+            {signatureBlock('ผู้ตรวจสอบ', signers.RESULT_NOTICE)}
+            {signatureBlock('ผู้อนุมัติ', signers.APPROVER)}
           </Stack>
         )}
 
         <Box sx={{ flex: 0.75 }} />
 
-        <Box sx={{ fontSize: 14 }}>
-          {isCentral ? (
+        <Box sx={{ fontSize: 14, overflowWrap: 'anywhere' }}>
+          {contactLines !== null ? (
+            <>
+              <NoticeBoldText>สอบถามข้อมูลเพิ่มเติมได้ที่</NoticeBoldText>
+              {contactLines.map((line) => <Box key={line}>{line}</Box>)}
+            </>
+          ) : isCentral ? (
             <>
               <Box>
                 <NoticeBoldText>สอบถามข้อมูลเพิ่มเติมได้ที่</NoticeBoldText> : ศูนย์เฝ้าระวังสิ่งแวดล้อมอุตสาหกรรม กลุ่มเฝ้าระวังและเตือนภัยมลพิษโรงงาน
@@ -2873,6 +2878,7 @@ function BodCodReportPage({ userType = '', accessToken = '', roleCode = '', role
           setResultNoticeReport(detail)
         })
         .catch((error) => {
+          setResultNoticeReport(null)
           setTableError(error instanceof Error ? error.message : 'โหลดรายละเอียดรายงานไม่สำเร็จ')
         })
     }),

@@ -387,7 +387,7 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
       const layout = { textWidth: (text, size) => text.length * size / 2,
         drawDottedLine: () => {}, drawText: (text, x, y, options) => output.push({ text, x, y, ...options }) }
       const position = 'เจ้าหน้าที่ กฝม. ภาคตะวันออกเฉียงเหนือ'
-      pdf.drawResultNoticeSignature(layout, 100, 300, 'ผู้ตรวจสอบ', '', position)
+      pdf.drawResultNoticeSignature(layout, 100, 300, 'ผู้ตรวจสอบ', { position })
       const value = output.find((item) => item.text === position)
       const width = layout.textWidth(value.text, value.size)
       assert.ok(value.x >= 100 && value.x + width <= 260)
@@ -397,10 +397,14 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
       const signers = pdf.getBodCodResultNoticeSigners(fixture)
       for (const roleCode of ['RESULT_NOTICE', 'REVIEWER', 'APPROVER']) {
         const step = fixture.steps.find((item) => item.roleCode === roleCode)
-        assert.deepEqual(signers[roleCode], { name: step.actorName, date: step.decidedAt })
+        assert.equal(signers[roleCode].name, step.actorName)
+        assert.equal(signers[roleCode].fullName, step.actorName)
+        assert.match(signers[roleCode].date, /^\d{2}\/\d{2}\/25\d{2}$/)
         for (const changes of [{ status: 'PENDING', isCurrent: true }, { status: 'WAITING' }, { status: 'REJECTED' }, { isCurrent: true }]) {
           const steps = fixture.steps.map((item) => item.roleCode === roleCode ? { ...item, ...changes } : item)
-          assert.deepEqual(pdf.getBodCodResultNoticeSigners({ ...fixture, steps })[roleCode], { name: '', date: undefined })
+          const signer = pdf.getBodCodResultNoticeSigners({ ...fixture, steps })[roleCode]
+          assert.equal(signer.name, '')
+          assert.equal(signer.date, '')
         }
         const steps = fixture.steps.map((item) => item.roleCode === roleCode ? { ...item, actorName: null } : item)
         assert.equal(pdf.getBodCodResultNoticeSigners({ ...fixture, steps })[roleCode].name, '')
@@ -423,7 +427,7 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
         const output = []
         const layout = { textWidth: (text, size) => text.length * size / 2,
           drawDottedLine: () => {}, drawText: (text, x, y, options) => output.push({ text, x, y, ...options }) }
-        pdf.drawResultNoticeSignature(layout, 100, 300, 'ผู้ตรวจสอบ', name)
+        pdf.drawResultNoticeSignature(layout, 100, 300, 'ผู้ตรวจสอบ', { name, fullName: name })
         const names = output.filter((item) => item.text === name)
         assert.equal(names.length, name ? 2 : 0)
         if (name) assert.deepEqual(names.map((item) => item.y), [302, 282])
@@ -444,6 +448,43 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
       ] }
       assert.equal(pdf.getBodCodNoticeSignatureLayout(old).legacy, true)
       assert.equal(pdf.getBodCodNoticeSignatureLayout(old).approverPosition, 'ผอ.กวภ.')
+    })
+    await t.test('notice PDF and fallback use completed signatures and contact from detail', async () => {
+      globalThis.fetch = async (url) => new Response(await readFile(new URL(`../assets/fonts/${String(url).includes('-Bold') ? 'THSarabunNew-Bold.ttf' : 'THSarabunNew.ttf'}`, import.meta.url)))
+      const contact = { name: 'ศูนย์วิจัยและเตือนภัยมลพิษโรงงานภาคตะวันออกเฉียงเหนือ', phone: '02-430-6312', extension: '5301', email: 'neirw@diw.mail.go.th' }
+      const inspector = { roleCode: 'RESULT_NOTICE', status: 'APPROVED', isCurrent: false, signatureName: 'สมชาย ใจดี', actorName: 'นาย สมชาย ใจดี', signaturePosition: 'วิศวกรปฏิบัติการ', decidedAt: '2026-11-17T18:00:00Z' }
+      const approver = { ...inspector, roleCode: 'APPROVER', signatureName: 'สมหญิง มั่นคง', actorName: 'นางสาว สมหญิง มั่นคง', signaturePosition: 'นักวิทยาศาสตร์ชำนาญการพิเศษ' }
+      const report = page.mapBodCodReportDetail({ ...fixture, approvalTrack: 'REGIONAL', resultNoticeContact: contact, steps: [inspector, approver] })
+      const render = (report) => renderToStaticMarkup(createElement(page.ResultNoticePaperDocument, { report }))
+      const html = render(report)
+      const drawn = []
+      const original = pdf.BodCodPdfLayout.prototype.drawText
+      pdf.BodCodPdfLayout.prototype.drawText = function (value, ...args) {
+        drawn.push(value)
+        return original.call(this, value, ...args)
+      }
+      try {
+        const bytes = await pdf.createBodCodResultNoticePdf(report)
+        assert.equal((await PDFDocument.load(bytes)).getPageCount(), 1)
+        if (process.env.BOD_COD_PDF_DIR) await writeFile(join(process.env.BOD_COD_PDF_DIR, 'notice-snapshot.pdf'), bytes)
+      } finally { pdf.BodCodPdfLayout.prototype.drawText = original }
+      for (const value of [inspector.signatureName, inspector.actorName, inspector.signaturePosition, approver.signatureName,
+        approver.actorName, approver.signaturePosition, '18/11/2569', contact.name, 'หมายเลขโทรศัพท์ : 02-430-6312 ต่อ 5301', contact.email]) {
+        assert.ok(html.includes(value), value)
+        assert.ok(drawn.some((text) => text === value || (value === contact.email && text.includes(value))), value)
+      }
+      assert.doesNotMatch(html + drawn.join(' '), /ของแต่ละศูนย์|@iemcdiw|ผู้ทบทวน/)
+      const pending = render({ ...report, steps: [inspector, { ...approver, isCurrent: true }] })
+      assert.ok(pending.includes(inspector.actorName))
+      assert.ok(!pending.includes(approver.signatureName) && !pending.includes(approver.signaturePosition))
+      const empty = render(page.mapBodCodReportDetail({ resultNoticeContact: null, steps: [
+        { ...inspector, signatureName: null, signaturePosition: null, decidedAt: null },
+        { ...approver, isCurrent: undefined },
+      ] }, report))
+      for (const value of [contact.email, inspector.signatureName, inspector.signaturePosition, approver.signatureName, '18/11/2569', 'เจ้าหน้าที่ กฝม.', 'ผอ.ศวภ.']) {
+        assert.ok(!empty.includes(value), value)
+      }
+      assert.match(render({ ...report, approvalTrack: 'CENTRAL', steps: [...report.steps, { ...inspector, roleCode: 'REVIEWER' }] }), /ผู้ทบทวน/)
     })
     await t.test('both PDFs generate with local fonts, including central/regional notice', async () => {
       globalThis.fetch = async (url) => new Response(await readFile(new URL(`../assets/fonts/${String(url).includes('-Bold') ? 'THSarabunNew-Bold.ttf' : 'THSarabunNew.ttf'}`, import.meta.url)))
