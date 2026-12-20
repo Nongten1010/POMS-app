@@ -259,6 +259,20 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
       assert.equal(incomplete.currentStep, null)
       assert.deepEqual(incomplete.allowedActions, [])
     })
+    await t.test('officer edit button requires edit permission and a revision request to enable', () => {
+      for (const [edit, statusCode] of [[false, 'REVISION_REQUESTED'], [true, 'REVISION_REQUESTED'], [true, 'SUBMITTED']]) {
+        const html = renderToStaticMarkup(createElement(page.ReportActions, {
+          row: { statusCode }, mode: 'officer',
+          actionContext: { userType: 'officer', roleCode: 'admin', permissions: { bod_cod_errors: { view: true, edit } } },
+        }))
+        const button = html.match(/<button[^>]*>แก้ไข(?:<[^>]+>)*<\/button>/)?.[0]
+        assert.equal(Boolean(button), edit)
+        if (edit) assert.equal(button.includes('disabled=""'), statusCode !== 'REVISION_REQUESTED')
+        assert.match(html, /ดำเนินการ/)
+        assert.match(html, /กรอกแบบแจ้งผล/)
+        assert.doesNotMatch(html, /ยกเลิกคำขอ/)
+      }
+    })
     await t.test('operator cancel stays visible/enabled for rejected but disabled for approved', () => {
       for (const statusCode of ['REJECTED', 'APPROVED']) {
         const html = renderToStaticMarkup(createElement(page.ReportActions, {
@@ -322,12 +336,14 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
         const lines = []
         const layout = {
           width: 595, margin: { right: 46, bottom: 42 }, y: 250,
+          pdfDoc: { getPageCount: () => 1 },
           ensureSpace: () => {},
           textWidth: (text, size) => text.length * size / 2,
           drawText: (text, x, y, { size }) => texts.push({ text, x, y, size }),
           page: { drawLine: (line) => lines.push(line) },
         }
         pdf.drawSignature(layout, { ...fixture, reporterName })
+        assert.equal(texts.find((item) => item.text === 'ผู้รายงานผลการทดสอบ').y, 178)
         for (const label of ['ผู้รายงานผลการทดสอบ', 'ลงวันที่']) {
           const labelText = texts.find((item) => item.text === label)
           const value = texts.find((item) => item.y === labelText.y && item !== labelText)
@@ -538,6 +554,10 @@ test('BOD/COD UI, payload and PDF integration', async (t) => {
         const signature = drawn.find((item) => item.value === 'ผู้รายงานผลการทดสอบ')
         const finalNote = drawn.find((item) => item.value === 'การปัดเศษ ให้เป็นไปตาม มอก.929-2533')
         assert.ok(signature.page > finalNote.page || signature.y <= finalNote.y - 28, `${name}: signature must follow notes`)
+        if (signature.page > 1) {
+          const expectedY = signature.page > finalNote.page ? 841.89 - 42 - 28 : finalNote.y - 14 - 28
+          assert.ok(Math.abs(signature.y - expectedY) < 1, `${name}: signature must flow with content`)
+        }
         assert.ok(drawn.every((item) => item.y >= 42), `${name}: all content must fit pages`)
         const doc = await PDFDocument.load(bytes)
         if (name === 'short' || name === 'empty') assert.equal(doc.getPageCount(), 1)

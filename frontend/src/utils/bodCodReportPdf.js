@@ -908,7 +908,9 @@ function drawSignature(layout, report = {}) {
   const lineStartX = contentRight - 132
   const signCenterX = (lineStartX + lineEndX) / 2
   const labelSize = 13
-  const signatureTopY = Math.max(layout.margin.bottom + 94, Math.min(layout.y - 28, 178))
+  const signatureTopY = layout.pdfDoc.getPageCount() === 1
+    ? Math.max(layout.margin.bottom + 94, Math.min(layout.y - 28, 178))
+    : layout.y - 28
   const drawSignatureLine = (lineY) => {
     layout.page.drawLine({
       start: { x: lineStartX, y: lineY },
@@ -1020,6 +1022,21 @@ export async function createBodCodReportPdf(report = {}) {
   drawNotes(layout)
   drawSignature(layout, report)
   await renderDocumentSections(layout, report)
+
+  const pages = pdfDoc.getPages()
+  if (pages.length > 1) {
+    const size = 11
+    pages.forEach((page, index) => {
+      const text = `${index + 1} / ${pages.length}`
+      page.drawText(text, {
+        x: layout.width - layout.margin.right - layout.textWidth(text, size),
+        y: 24,
+        size,
+        font: fonts.regular,
+        color: colors.muted,
+      })
+    })
+  }
 
   return pdfDoc.save()
 }

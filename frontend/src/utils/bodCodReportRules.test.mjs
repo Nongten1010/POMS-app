@@ -81,13 +81,22 @@ test('permissions and allowedActions only narrow existing processing conditions'
   assert.equal(getBodCodActions({ statusCode: 'WAITING_APPROVAL', allowedActions: ['APPROVE'] }, officer).approve, false)
 })
 
-test('only operator or admin with edit can create; operator-only revision remains unchanged', () => {
+test('only operator or admin with edit can create', () => {
   assert.equal(getBodCodActions({}, operator).create, true)
   assert.equal(getBodCodActions({}, officer).create, false)
   assert.equal(getBodCodActions({}, { ...officer, roleCodes: ['admin'] }).create, true)
   assert.equal(getBodCodActions({}, { ...officer, roleCode: 'admin', permissions: { bod_cod_errors: { view: true } } }).create, false)
-  assert.equal(getBodCodActions({ statusCode: 'REVISION_REQUESTED' }, operator).edit, true)
-  assert.equal(getBodCodActions({ statusCode: 'REVISION_REQUESTED' }, { ...officer, roleCode: 'admin' }).edit, false)
+})
+
+test('operators and officers with edit can revise only when the factory is asked to revise', () => {
+  for (const context of [operator, officer, { ...officer, roleCode: 'admin' }, { ...officer, roleCode: 'kwp_director' }]) {
+    const row = { statusCode: 'REVISION_REQUESTED', approvalTrack: 'CENTRAL' }
+    assert.equal(getBodCodActions(row, context).edit, true)
+    assert.equal(getBodCodActions(row, { ...context, permissions: { bod_cod_errors: { view: true, approve: true } } }).edit, false)
+    for (const statusCode of ['SUBMITTED', 'REVISED_PENDING_REVIEW', 'WAITING_RESULT_NOTICE', 'WAITING_APPROVAL', 'APPROVED', 'REJECTED', 'CANCELLED']) {
+      assert.equal(getBodCodActions({ statusCode }, context).edit, false)
+    }
+  }
 })
 
 test('operator cancellation includes rejected and all nonterminal workflow stages except approved/cancelled', () => {

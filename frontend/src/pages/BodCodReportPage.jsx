@@ -2570,15 +2570,15 @@ function ReportActions({ row, mode, actionContext, onOpenReport, onOpenResultNot
       <Button size="small" variant="outlined" disabled={!canOpenResultNotice} onClick={() => onOpenResultNotice?.(row)}>
         แบบแจ้งผล
       </Button>
+      {actions.showEdit && (
+        <Button size="small" variant="contained" disabled={!canEdit} onClick={() => onOpenReport?.(row, 'edit')}>
+          แก้ไข
+        </Button>
+      )}
       {mode === 'operator' ? (
-        <>
-          <Button size="small" variant="contained" disabled={!canEdit} onClick={() => onOpenReport?.(row, 'edit')}>
-            แก้ไข
-          </Button>
-          <Button size="small" variant="outlined" color="error" disabled={!actions.cancel} onClick={() => onOpenReport?.(row, 'cancel')}>
-            ยกเลิกคำขอ
-          </Button>
-        </>
+        <Button size="small" variant="outlined" color="error" disabled={!actions.cancel} onClick={() => onOpenReport?.(row, 'cancel')}>
+          ยกเลิกคำขอ
+        </Button>
       ) : (
         <>
           <Button size="small" variant="contained" disabled={!canFillResultNotice} onClick={() => onOpenResultNotice?.(row, 'edit')}>
@@ -2850,7 +2850,7 @@ function BodCodReportPage({ userType = '', accessToken = '', roleCode = '', role
             setCancelReport(detail)
             return
           }
-          if (!isOfficer && mode === 'edit') {
+          if (mode === 'edit') {
             setFormError('')
             setReportForm(makeEditableReport(detail))
             return
