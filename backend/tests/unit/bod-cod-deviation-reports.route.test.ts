@@ -767,6 +767,7 @@ describe('BOD/COD deviation report routes', () => {
     expect(response.status).toBe(200);
     expect(mockedService.resubmitReport).toHaveBeenCalledWith(9, payload, {
       actorUserId: 42,
+      actorUserType: 'operator',
       scope: { scope: 'OWN_FACTORY' },
       editScope: { scope: 'OWN_FACTORY' },
       viewScope: { scope: 'OWN_FACTORY' },
@@ -822,6 +823,7 @@ describe('BOD/COD deviation report routes', () => {
     expect(response.status).toBe(200);
     expect(mockedService.resubmitReport).toHaveBeenCalledWith(9, payload, {
       actorUserId: 42,
+      actorUserType: 'operator',
       scope: { scope: 'OWN_FACTORY' },
       editScope: { scope: 'OWN_FACTORY' },
       viewScope: { scope: 'OWN_FACTORY' },

@@ -22,7 +22,7 @@ import {
   ForbiddenError,
   NotFoundError,
 } from '../../shared/errors/AppError';
-import type { PermissionScopeDetails } from '../auth/permissions';
+import { hasValidPermissionDataScope, type PermissionScopeDetails } from '../auth/permissions';
 import { resolveAssignedRegions } from '../auth/regional-access';
 import { buildPublicFileUrl } from '../kwp-form-submissions/kwp-form-attachments.service';
 import {
@@ -1078,14 +1078,27 @@ function buildReportDetailQuery(
   return builder as unknown as Knex.QueryBuilder<ReportDetailRow, ReportDetailRow[]>;
 }
 
+function hasResubmissionScope(scope: BodCodDeviationAccess['scope']): boolean {
+  // IN_REGION can also use the account's assigned regions. The query denies an empty list.
+  if (scopeValue(scope) === 'IN_REGION') return true;
+  if (typeof scope === 'string') {
+    return scope === 'ALL' || scope === 'OWN_FACTORY' || scope === 'FACTORY_TYPE_88';
+  }
+  return !!scope && hasValidPermissionDataScope(scope);
+}
+
 async function assertCanResubmitReport(
   id: number,
   input: ResubmitBodCodDeviationReportDTO,
   access: CreateBodCodDeviationReportAccess,
   trx: Knex.Transaction,
 ): Promise<EditableReportRow> {
-  if (!isBodCodOperator(access)) {
-    throw new ForbiddenError('BOD/COD resubmission requires own-factory edit permission');
+  const staff = access.actorUserType === 'officer' || access.actorUserType === 'admin';
+  const canResubmit = staff
+    ? hasResubmissionScope(access.editScope) && hasResubmissionScope(access.viewScope)
+    : isBodCodOperator(access);
+  if (!canResubmit) {
+    throw new ForbiddenError('BOD/COD resubmission requires assigned view and edit permissions');
   }
 
   await lockBodCodReport(id, trx);

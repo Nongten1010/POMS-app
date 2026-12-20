@@ -1,3 +1,4 @@
+import type { AuthenticatedUser } from '../../shared/types/express';
 import type { RegionalAccessDTO } from '../auth/regional-access';
 import type { PermissionScopeDetails } from '../auth/permissions';
 
@@ -117,6 +118,7 @@ export interface UpsertBodCodResultNoticeDTO {
 }
 
 export interface CreateBodCodDeviationReportAccess extends BodCodDeviationAccess {
+  actorUserType?: AuthenticatedUser['userType'];
   scope: BodCodDeviationAccess['scope'];
 }
 

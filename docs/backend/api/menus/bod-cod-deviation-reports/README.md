@@ -18,7 +18,7 @@ permission code, alias ที่ frontend ใช้, และ scope keyword ท
 4. อ่านรายการและเปิดรายละเอียดก่อนดำเนินการ ใช้ `allowedActions` และ `currentStep` ล่าสุดจากรายละเอียดเพื่อแสดงและตรวจคำสั่ง
 5. เจ้าหน้าที่ตรวจความถูกต้องด้วย `APPROVE` ที่ขั้น `INSPECTOR` แล้วบันทึกแบบแจ้งผลผ่าน `POST` หรือ `PUT /:id/result-notice` ระบบคงสถานะ `WAITING_RESULT_NOTICE` จนกว่าจะส่งอนุมัติ
 6. ส่งแบบแจ้งผลที่บันทึกแล้วด้วย `APPROVE` ที่ขั้น `RESULT_NOTICE` ทั้งสองสายจะเข้าสู่ `WAITING_APPROVAL` ผอ.กฝม. อนุมัติส่วนกลาง และ ผอ.ศูนย์ฯ อนุมัติส่วนภูมิภาค โดยใช้ `APPROVE` ที่ขั้น `APPROVER`
-7. เมื่อถูกขอแก้ไข ผู้ประกอบการส่งข้อมูลทั้งฉบับใหม่ผ่าน `PUT /:id/resubmission`
+7. เมื่อถูกขอแก้ไข ผู้ประกอบการหรือเจ้าหน้าที่ที่มีสิทธิ์แก้ไขรายงานนั้นส่งข้อมูลทั้งฉบับผ่าน `PUT /:id/resubmission`
 
 **แบบแจ้งผล BOD/COD** อ่านรายละเอียดล่าสุดก่อนแสดงตัวอย่างหรือสร้าง PDF ใช้ [คู่มือผู้ลงนามและข้อมูลติดต่อสำหรับ Frontend และ QA](./result-notice-frontend.md) เมื่อต้องจัดวางชื่อ ตำแหน่ง และข้อมูลติดต่อท้ายเอกสาร
 
@@ -423,7 +423,12 @@ Create สำเร็จตอบ `201 Created`, ส่ง `Location: /api/v1/b
 }
 ```
 
-Resubmit ทำได้เมื่อมี `bod_cod_errors:view` + `bod_cod_errors:edit` scope `OWN_FACTORY` สำหรับโรงงานที่บัญชีได้รับมอบหมาย และรายงานเป็น `REVISION_REQUESTED` โรงงาน เลขทะเบียน จังหวัด จุดตรวจวัด ปี รอบ และ parameter ต้องตรงกับรายงานเดิม สำหรับ `CENTRAL` ต้องผ่านข้อกำหนด role ด้วย เมื่อ `provinceName` ต่างจากเดิม backend ตอบ `409 CONFLICT` และใส่ `provinceName` ใน `error.details.fields` ให้โหลดรายละเอียดแล้วใช้จังหวัดจากรายงานเดิม
+**การส่งฉบับแก้ไข** ใช้ `PUT /:id/resubmission` เมื่อทั้ง `statusCode` และ `currentStep.status` เป็น `REVISION_REQUESTED` ต้องมี `bod_cod_errors:view` และ `bod_cod_errors:edit` สำหรับรายงานนั้น ไม่ต้องมี `approve` หรือ `CANCEL` ใน `allowedActions`
+
+- เจ้าหน้าที่และผู้ดูแลระบบ (`officer`, `admin`) ส่งได้ในขอบเขตที่ทั้ง `view` และ `edit` อนุญาต ตรวจสิทธิ์ที่ได้รับจริงแม้เปิดโหมดผ่อนการตรวจสิทธิ์เขียน ถ้า `edit` เป็น binary ให้ใช้ขอบเขต `view` สำหรับ `CENTRAL` ยังคง[ข้อจำกัดตามบทบาท](#สิทธิ์การพิจารณา)
+- ผู้ประกอบการใช้ `OWN_FACTORY` เฉพาะโรงงานที่บัญชีได้รับมอบหมาย การยกเลิกยังใช้สิทธิ์เดิม
+- คงโรงงาน เลขทะเบียน จังหวัด จุดตรวจวัด ปี รอบ และพารามิเตอร์เดิม ส่ง `connectedMeasurementPointId` และ `pointCode` ตามรายละเอียดเดิมทั้งสองค่า หากข้อมูลระบุตัวรายงานเปลี่ยน เช่น `provinceName` จะได้ `409 CONFLICT` พร้อม `error.details.fields`
+- เมื่อสำเร็จได้ `200 OK` และ `REVISED_PENDING_REVIEW` กลับไปที่ `INSPECTOR` สถานะ `PENDING` ระบบบันทึกผู้ส่งจริงในประวัติ `RESUBMIT_REVISION`
 
 ### รายละเอียดรายงาน
 
@@ -691,7 +696,7 @@ Error envelope:
 | `400` | `BAD_REQUEST` | ไม่มีไฟล์, ไฟล์ไม่รองรับ, จังหวัดไม่ตรงข้อมูลโรงงาน หรือหา region สำหรับออกเลขไม่ได้ | โหลดข้อมูลโรงงานใหม่หรือแก้ไฟล์/ข้อมูล |
 | `400` | `UPLOAD_ERROR` | เกินข้อจำกัด multer เช่นไฟล์ใหญ่กว่า 5 MB | เลือกไฟล์ใหม่ |
 | `401` | `UNAUTHORIZED` | token ขาด หมดอายุ หรือไม่ถูกต้อง | login ใหม่ |
-| `403` | `FORBIDDEN` | ไม่มี permission หรือ role ที่ทำ action ในสายงานนั้นได้ หรือเรียก cancel/resubmit โดยไม่มี `edit` scope `OWN_FACTORY` | ซ่อน action และแจ้งเรื่องสิทธิ์ |
+| `403` | `FORBIDDEN` | ไม่มี permission หรือ role ที่ทำ action ในสายงานนั้นได้ หรือเรียก cancel โดยไม่มี `edit` scope `OWN_FACTORY` | ซ่อน action และแจ้งเรื่องสิทธิ์ |
 | `404` | `NOT_FOUND` | ไม่พบรายงานใน scope ที่ใช้กับการอ่านหรือ action | กลับหน้ารายการ |
 | `409` | `CONFLICT` | รอบ/สถานะ/current step ไม่อนุญาต, ส่งแบบแจ้งผล `CENTRAL` ก่อนบันทึก, identity ตอน resubmit เปลี่ยน หรือ sequence ของ region+ปีถึง `9999` | โหลดรายละเอียดล่าสุด ถ้าได้ `RESULT_NOTICE_REQUIRED` ให้บันทึกแบบแจ้งผล ถ้า sequence เต็มให้ติดต่อผู้ดูแล |
 

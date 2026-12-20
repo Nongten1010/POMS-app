@@ -7174,7 +7174,8 @@ const extraPaths: Record<string, OpenApiObject> = {
       summary: 'Resubmit BOD/COD deviation report',
       operationId: 'resubmitBodCodReport',
       description:
-        'ต้องมี view + edit และผ่านทั้งสอง data scope โดย edit ต้องใช้ OWN_FACTORY และรายงานต้องเป็น REVISION_REQUESTED คง identity, reportNo และ reportSequenceNo ใช้ปี/ครึ่งปีเดิมได้แม้ข้ามรอบ ทุกสายงานต้องส่ง provinceName เดิม ถ้าต่างจากเดิมตอบ 409 CONFLICT และใส่ provinceName ใน details.fields. ตรวจสถานะและ identity ซ้ำภายใต้ lock ร่วมกับการยกเลิก/พิจารณา. ' +
+        'ต้องมี bod_cod_errors:view และ bod_cod_errors:edit ที่ได้รับมอบหมายจริง เจ้าหน้าที่ (officer/admin) ส่งฉบับแก้ไขได้ภายในขอบเขตทั้งสองสิทธิ์ แม้เปิดโหมดผ่อนการตรวจสิทธิ์เขียน หาก edit เป็น binary ให้ใช้ขอบเขต view ผู้ประกอบการใช้ OWN_FACTORY เฉพาะโรงงานที่ได้รับมอบหมาย ขาดสิทธิ์ตอบ 403 นอกขอบเขตตอบ 404 ' +
+        'รายงานและขั้นปัจจุบันต้องเป็น REVISION_REQUESTED เมื่อส่งสำเร็จสถานะเป็น REVISED_PENDING_REVIEW คง reportNo และ reportSequenceNo ใช้ปี/ครึ่งปีเดิมได้แม้ข้ามรอบ ส่ง connectedMeasurementPointId, pointCode และ provinceName ตามรายงานเดิม ตรวจสถานะและ identity ภายใต้ lock หากไม่ตรงตอบ 409 CONFLICT ดูฟิลด์ที่เปลี่ยนใน details.fields ' +
         bodCodCentralWriteAccessDescription,
       parameters: [idParameter],
       requestBody: jsonRequestBody(schemaRef('BodCodReportResubmissionRequest'), {

@@ -837,6 +837,83 @@ describe('BOD/COD central approval over HTTP', () => {
     },
   );
 
+  it.each([
+    {
+      track: 'CENTRAL',
+      location: central,
+      officer: actor.centralOfficer,
+      checks: true,
+      editScope: { scope: 'IN_REGION', region: central.region },
+    },
+    {
+      track: 'REGIONAL',
+      location: regional,
+      officer: actor.regionalOfficer,
+      checks: false,
+      editScope: { scope: null },
+    },
+    {
+      track: 'REGIONAL',
+      location: regional,
+      officer: actor.admin,
+      checks: true,
+      editScope: { scope: 'ALL' },
+    },
+  ] as const)(
+    'allows a $track editor to resubmit without approval permission (checks=$checks)',
+    async ({ track, location, officer, checks, editScope }) => {
+      env.OFFICER_WRITE_PERMISSION_CHECKS_ENABLED = checks;
+      const id = await submitReport(location);
+      const editor = { ...officer, editScope };
+      const resubmit = () => resubmitAs(id, location, editor);
+      await resubmit().expect(409);
+      await workflowAction(id, officer, 'REQUEST_REVISION').expect(200);
+      const revised = await resubmit().expect(200);
+      expect(revised.body.data).toMatchObject({
+        id,
+        approvalTrack: track,
+        statusCode: 'REVISED_PENDING_REVIEW',
+        currentStep: { roleCode: 'INSPECTOR', status: 'PENDING' },
+        allowedActions: [],
+      });
+      await resubmit().expect(409);
+      const events = await db('bod_cod_approval_events').where({
+        report_id: id,
+        action: 'RESUBMIT_REVISION',
+      });
+      expect(events.map((row) => Number(row.actor_user_id))).toEqual([officer.id]);
+      const detail = await reportDetail(id, actor.operator).expect(200);
+      expect(detail.body.data.measurements[0].deviceValueMgLText).toBe('13.0');
+      await request(app)
+        .post(`${endpoint}/${id}/cancel`)
+        .auth(tokenFor(editor), { type: 'bearer' })
+        .expect(403);
+    },
+  );
+
+  it.each([true, false])(
+    'enforces assigned officer edit and view areas on resubmission (checks=%s)',
+    async (checks) => {
+      env.OFFICER_WRITE_PERMISSION_CHECKS_ENABLED = checks;
+      const id = await submitReport(central);
+      await workflowAction(id, actor.centralOfficer, 'REQUEST_REVISION').expect(200);
+      const send = (user: Actor) => resubmitAs(id, central, user);
+      await send(actor.centralOfficer).expect(403);
+      await send({ ...actor.centralOfficer, editScope: { scope: 'IN_PROVINCE' } }).expect(403);
+      await send({ ...actor.kwpDirector, editScope: { scope: 'ALL' } }).expect(403);
+      await send({ ...actor.operator, editScope: { scope: 'ALL' } }).expect(403);
+      await send({
+        ...actor.centralOfficer,
+        editScope: { scope: 'IN_PROVINCE', province: regional.province },
+      }).expect(404);
+      await send({ ...actor.regionalOfficer, editScope: { scope: 'ALL' } }).expect(404);
+      await send({ ...actor.centralOfficer, editScope: { scope: 'OWN_FACTORY' } }).expect(404);
+      const detail = await reportDetail(id, actor.operator).expect(200);
+      expect(detail.body.data.statusCode).toBe('REVISION_REQUESTED');
+      expect(detail.body.data.measurements[0].deviceValueMgL).toBe(12);
+    },
+  );
+
   it('keeps a regional submission on the regional approval path through final approval', async () => {
     const id = await submitReport(regional);
     await enterResultNotice(id, actor.regionalOfficer);
@@ -985,6 +1062,18 @@ function reportPayload(location: Location, selectedParameterCode = 'BOD') {
     ],
     attachments: [],
   };
+}
+
+function resubmitAs(id: number, location: Location, user: Actor) {
+  const payload = reportPayload(location);
+  return request(app)
+    .put(`${endpoint}/${id}/resubmission`)
+    .auth(tokenFor(user, false), { type: 'bearer' })
+    .send({
+      ...payload,
+      pointCode: location.pointCode,
+      measurements: [{ ...payload.measurements[0], deviceValueMgL: '13.0' }],
+    });
 }
 
 function workflowAction(id: number, user: Actor, action: string, canApprove = true) {

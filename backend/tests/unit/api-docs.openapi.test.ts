@@ -1954,6 +1954,14 @@ describe('POMS OpenAPI contract', () => {
       asObject(paths['/bod-cod-deviation-reports/{id}/cancel'], 'cancel').post,
       'post',
     );
+    const resubmit = asObject(
+      asObject(paths['/bod-cod-deviation-reports/{id}/resubmission'], 'resubmission').put,
+      'put',
+    );
+    expect(resubmit.description).toContain('officer');
+    expect(resubmit.description).toContain('REVISION_REQUESTED');
+    expect(resubmit.description).toContain('REVISED_PENDING_REVIEW');
+    expect(resubmit.description).not.toContain('edit ต้องใช้ OWN_FACTORY');
     expect(cancel.requestBody).toBeUndefined();
     const responses = asObject(cancel.responses, 'responses');
     expect(responses).toHaveProperty('409');

@@ -4,6 +4,7 @@ import { env } from '../../config/env';
 import { BadRequestError } from '../../shared/errors/AppError';
 import { getScopeDetails } from '../../shared/middlewares/authorize';
 import { getOfficerWritePermissionScope } from '../auth/officer-write-permission-policy';
+import type { PermissionDataScope } from '../auth/permissions';
 import { createBodCodAttachmentStorage } from './bod-cod-deviation-attachments.service';
 import { bodCodDeviationReportsService } from './bod-cod-deviation-reports.service';
 import {
@@ -144,10 +145,12 @@ export const bodCodDeviationReportsController = {
       const actorUserId = requireActorUserId(req);
       const { id } = bodCodDeviationReportIdParamsSchema.parse(req.params);
       const payload = resubmitBodCodDeviationReportSchema.parse(req.body);
+      const editScope = getAssignedBodCodScope(req, 'edit');
       const data = await bodCodDeviationReportsService.resubmitReport(id, payload, {
         actorUserId,
-        scope: getBodCodWriteDataScope(req),
-        editScope: getBodCodWriteDataScope(req),
+        actorUserType: req.user?.userType,
+        scope: editScope,
+        editScope,
         viewScope: getScopeDetails(req, 'bod_cod_errors:view'),
         roles: req.user?.roles ?? [],
         regionalAccess: req.user?.regionalAccess ?? undefined,
@@ -221,12 +224,18 @@ function getAssignedCentralApproveScope(req: Request) {
   if (!user || getOfficerWritePermissionScope(user, permission, req.method) === undefined) {
     return undefined;
   }
-  // The central final decision always uses the assigned grant, including with the write override.
-  if (!Object.hasOwn(user.scopes, permission)) return null;
-  const scope = user.scopeDetails?.[permission] ?? user.scopes[permission];
-  return scope === null || (typeof scope === 'object' && scope.scope === null)
-    ? (getScopeDetails(req, 'bod_cod_errors:view') ?? null)
-    : scope;
+  return getAssignedBodCodScope(req, 'approve');
+}
+
+// Resubmission and final central approval require the actual grant even under the write override.
+function getAssignedBodCodScope(req: Request, action: 'edit' | 'approve') {
+  const user = req.user;
+  const permission = `bod_cod_errors:${action}`;
+  if (!user || !Object.hasOwn(user.scopes, permission)) return null;
+  const details = user.scopeDetails?.[permission] ?? {
+    scope: user.scopes[permission] as PermissionDataScope,
+  };
+  return details.scope === null ? (getScopeDetails(req, 'bod_cod_errors:view') ?? null) : details;
 }
 
 function getPublicBaseUrl(req: Request): string {
