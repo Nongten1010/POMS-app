@@ -16,6 +16,13 @@ import { applyFactoryType88Filter } from '../../shared/utils/factory-type-scope'
 import { toCanonicalStatusDateTime } from './device-connection-status-datetime';
 import { deviceConnectionIdentity } from './device-connection-identity';
 import {
+  additionDeviceKey,
+  loadAdditionPoint,
+  mergeAddition,
+  readAdditionBaseline,
+  type AdditionPoint,
+} from './add-parameter-device-configs';
+import {
   lockAlertActivationPoints,
   syncAlertParameterActivations,
 } from '../alert-emails/alert-parameter-activations.repository';
@@ -34,6 +41,7 @@ interface DeviceConnectionConfigRow {
   request_id: number | string | null;
   source_request_id?: number | string | null;
   source_recorded?: boolean | number;
+  add_parameter_base_json?: string | null;
   deleted_at?: Date | string | null;
   station_id: string;
   device_code: string | null;
@@ -90,6 +98,28 @@ export const deviceConnectionsRepository = {
       .whereNull('deleted_at')
       .orderBy('id', 'asc');
     return Promise.all(rows.map((row) => hydrate(row)));
+  },
+
+  async getAdditionForm(requestId: number, stationId: string) {
+    return db.transaction(async (trx) => {
+      const point = await loadAdditionPoint(trx, requestId, stationId);
+      const current = await loadAdditionConfigs(trx, point, requestId);
+      const configs = await Promise.all(current.map((row) => hydrate(row, trx)));
+      // The single-config route accepts request snapshot ids, not live ids.
+      const snapshots = await trx<DeviceConnectionConfigRow>('device_connection_configs')
+        .where('station_id', point.stationId)
+        .where('request_id', requestId)
+        .whereNull('deleted_at')
+        .orderBy('id', 'desc');
+      for (const [index, config] of configs.entries()) {
+        if (Number(current[index].source_request_id) !== requestId) continue;
+        const snapshot = snapshots.find(
+          (row) => integrationDeviceIdentity(row) === integrationDeviceIdentity(current[index]),
+        );
+        if (snapshot) config.id = Number(snapshot.id);
+      }
+      return { point, configs };
+    });
   },
 
   async existsByStationIdProtocolAndDeviceCode(
@@ -238,9 +268,25 @@ export const deviceConnectionsRepository = {
     requestId: number,
   ): Promise<DeviceConnectionConfigDTO[]> {
     return db.transaction(async (trx) => {
-      await lockWritableRequest(trx, requestId);
+      const request = await lockWritableRequest(trx, requestId);
       const stationIds = [...new Set(inputs.map((input) => input.stationId))];
       await lockAlertActivationPoints(trx, stationIds);
+      if (request.request_type === 'ADD_PARAMETER') {
+        const saved: DeviceConnectionConfigDTO[] = [];
+        for (const stationId of stationIds) {
+          saved.push(
+            ...(await saveAdditionStation(
+              trx,
+              requestId,
+              stationId,
+              inputs.filter((input) => input.stationId === stationId),
+              actorUserId,
+            )),
+          );
+        }
+        await syncAlertParameterActivations(trx, stationIds);
+        return saved;
+      }
       // Each submitted station is a complete form snapshot, including omitted devices.
       for (const stationId of stationIds) {
         await softDeleteConfigsByStation(trx, stationId, actorUserId, requestId);
@@ -257,12 +303,12 @@ export const deviceConnectionsRepository = {
 
 type SensitiveSettingsMode = 'masked' | 'plaintext';
 
-async function lockWritableRequest(trx: Knex.Transaction, requestId: number): Promise<void> {
+async function lockWritableRequest(trx: Knex.Transaction, requestId: number) {
   const request = await trx('cems_wpms_connection_requests')
     .where('id', requestId)
     .whereNull('deleted_at')
     .forUpdate()
-    .first('status');
+    .first();
   // Recheck after the same lock used by cancellation, before replacing any rows.
   // A save that passed service validation before cancellation must not revive it.
   if (!request || request.status !== 'WAITING_CONNECTION') {
@@ -271,6 +317,119 @@ async function lockWritableRequest(trx: Knex.Transaction, requestId: number): Pr
       currentStatus: request?.status ?? null,
     });
   }
+  return request;
+}
+
+async function loadAdditionConfigs(
+  trx: Knex.Transaction,
+  point: AdditionPoint,
+  requestId: number,
+  forUpdate = false,
+): Promise<DeviceConnectionConfigRow[]> {
+  const rows: DeviceConnectionConfigRow[] = await trx<DeviceConnectionConfigRow>(
+    'device_connection_configs',
+  )
+    .where('station_id', point.stationId)
+    .whereNull('request_id')
+    .whereNull('deleted_at')
+    .orderBy('id')
+    .modify((query) => {
+      if (forUpdate) query.forUpdate();
+    });
+  const others = [
+    ...new Set(
+      rows.map((row) => Number(row.source_request_id)).filter((id) => id > 0 && id !== requestId),
+    ),
+  ];
+  if (others.length) {
+    const sources = await trx('cems_wpms_connection_requests')
+      .whereIn('id', others)
+      .whereNull('deleted_at')
+      .where('status', 'CONNECTED')
+      .where('eligible_factory_id', point.eligibleFactoryId)
+      .where('system_type', point.systemType)
+      .select('id');
+    if (sources.length !== others.length)
+      throw new ConflictError('Another request already owns the active device configuration');
+  }
+  // Never promote a legacy row the Worker already excludes because of a
+  // canceled or unverified snapshot. Check before recording a new source.
+  const legacy = rows.filter(
+    (row) => row.source_request_id == null && !toBoolean(row.source_recorded),
+  );
+  if (legacy.length) {
+    const invalid = await trx('device_connection_configs as d')
+      .leftJoin('cems_wpms_connection_requests as r', 'r.id', 'd.request_id')
+      .where('d.station_id', point.stationId)
+      .whereNotNull('d.request_id')
+      .where((q) =>
+        q
+          .whereNull('r.id')
+          .orWhereNotNull('r.deleted_at')
+          .orWhere('r.status', 'CANCELED')
+          .orWhere('r.eligible_factory_id', '<>', point.eligibleFactoryId)
+          .orWhere('r.system_type', '<>', point.systemType),
+      )
+      .select('d.station_id', 'd.device_code', 'd.protocol');
+    const excluded = new Set(invalid.map(integrationDeviceIdentity));
+    if (legacy.some((row) => excluded.has(integrationDeviceIdentity(row))))
+      throw new ConflictError('Legacy device configuration needs source verification');
+  }
+  return rows;
+}
+
+async function saveAdditionStation(
+  trx: Knex.Transaction,
+  requestId: number,
+  stationId: string,
+  inputs: CreateDeviceConnectionConfigInput[],
+  actorUserId: number,
+): Promise<DeviceConnectionConfigDTO[]> {
+  const point = await loadAdditionPoint(trx, requestId, stationId);
+  const rows = await loadAdditionConfigs(trx, point, requestId, true);
+  const current: DeviceConnectionConfigDTO[] = [];
+  const baselines = new Map<string, string>();
+  const newDevices = new Set<string>();
+  for (const row of rows) {
+    // Keep credentials inside this transaction. Both form and save responses are masked.
+    const config = await hydrate(row, trx, 'plaintext');
+    const key = additionDeviceKey(config);
+    current.push(config);
+    if (Number(row.source_request_id) === requestId) {
+      // Never take a second baseline from the already merged 3+1 configuration.
+      if (!row.add_parameter_base_json)
+        throw new ConflictError('Prior add-parameter settings need history review before saving');
+      const base = readAdditionBaseline(row.add_parameter_base_json);
+      if (base.pointId !== point.id) throw new ConflictError('Connected point has changed');
+      if (base.configId === null) newDevices.add(key);
+      baselines.set(key, row.add_parameter_base_json);
+    } else {
+      const channels = await trx('device_measurement_channels')
+        .where('config_id', row.id)
+        .whereNull('deleted_at')
+        .forUpdate()
+        .select('id');
+      baselines.set(
+        key,
+        JSON.stringify({
+          pointId: point.id,
+          configId: Number(row.id),
+          channelIds: channels.map((c) => Number(c.id)),
+        }),
+      );
+    }
+  }
+  const merged = mergeAddition(point, current, inputs, newDevices);
+  for (const config of merged) {
+    const key = additionDeviceKey(config);
+    if (!baselines.has(key))
+      baselines.set(key, JSON.stringify({ pointId: point.id, configId: null, channelIds: [] }));
+  }
+  await softDeleteConfigsByStation(trx, point.stationId, actorUserId, requestId);
+  await softDeleteConfigsByStation(trx, point.stationId, actorUserId, null);
+  const saved = await insertConfigs(trx, merged, actorUserId, requestId);
+  await insertConfigs(trx, merged, actorUserId, null, requestId, baselines);
+  return saved;
 }
 
 async function listIntegrationConfigs(
@@ -521,6 +680,7 @@ async function insertConfigs(
   actorUserId: number,
   requestId: number | null,
   sourceRequestId: number | null = requestId,
+  baselines?: Map<string, string>,
 ): Promise<DeviceConnectionConfigDTO[]> {
   const createdConfigs: DeviceConnectionConfigDTO[] = [];
 
@@ -530,6 +690,7 @@ async function insertConfigs(
         request_id: requestId,
         source_request_id: sourceRequestId,
         source_recorded: true,
+        ...(baselines ? { add_parameter_base_json: baselines.get(additionDeviceKey(input)) } : {}),
         station_id: input.stationId,
         device_code: input.deviceCode ?? null,
         protocol: input.protocol,

@@ -117,6 +117,7 @@ export async function createDeviceConfigApiFixture() {
         'request_id',
         'source_request_id',
         'source_recorded',
+        'add_parameter_base_json',
         'station_id',
         'device_code',
         'protocol',

@@ -13,6 +13,35 @@
 | อ่านค่าอุปกรณ์ปัจจุบันของจุดที่เชื่อมต่อแล้ว | `GET` | `/api/v1/connected-measurement-points/:stationId/device-configs` | `cems_wpms_requests:view` |
 | แทนที่ค่าอุปกรณ์ปัจจุบันของจุดที่เชื่อมต่อแล้ว | `POST` | `/api/v1/connected-measurement-points/:stationId/device-configs` | `cems_wpms_requests:edit` |
 
+<a id="add-parameter-device-configs"></a>
+
+## ตั้งค่าอุปกรณ์เมื่อเพิ่มพารามิเตอร์
+
+เฉพาะคำขอ `ADD_PARAMETER` ระบบใช้การตั้งค่าเดิมของจุดในโรงงานและระบบเดียวกันเป็นฐาน ตัวอย่างเช่น จุดมี `CO (ppm)`, `NOx (ppm)` และ `O2 (%)` ที่ Address 1–3 แล้วขอเพิ่ม `SO2 (ppm)`
+
+| ขั้นตอน | ผลที่ได้ |
+| --- | --- |
+| เปิดฟอร์มคำขอใน `WAITING_CONNECTION` | `parameterOptions` และ `parameterMappings` มี 4 รายการ คง Address 1–3 และเว้นช่องใหม่ไว้ `rawConfigs.channels` มีเฉพาะ 3 ช่องที่บันทึกแล้ว |
+| บันทึก `SO2 (ppm)` ที่ Address 4 | ส่งเฉพาะช่องใหม่พร้อมข้อมูลอุปกรณ์ หรือส่งทั้งชุดก็ได้ ทั้งอุปกรณ์เดิมและอุปกรณ์ใหม่ ระบบคงค่าการเชื่อมต่อ ช่องเดิม และตารางสถานะเดิม การละช่องเดิมไม่สั่งลบช่องนั้น |
+| เปิดฟอร์มอีกครั้งหรือบันทึกซ้ำ | ผลบันทึกแยกตาม `stationId` ฟอร์มคำขอและ [Worker](../../integrations/device-configs/README.md) มีครบ 4 ช่อง ไม่มีช่องซ้ำ |
+| [ยกเลิกคำขอ](./operator-cancel-request.md) | คืน 3 ช่องเดิมเมื่อชุดปัจจุบันยังมาจากคำขอนี้และมีข้อมูลอ้างอิงก่อนบันทึกครั้งแรก ค่าที่แก้แยกภายหลังจะยังอยู่ |
+
+ตัวอย่างการส่งเฉพาะช่องที่เพิ่มบนอุปกรณ์เดิมใน `POST /api/v1/cems-wpms-requests/:id/device-configs` ของคำขอ `ADD_PARAMETER`
+
+```json
+{
+  "stationId": "S2001",
+  "deviceCode": "DCON001",
+  "protocol": "DCON_ASCII",
+  "settings": { "comPort": "COM3", "slaveId": 7, "quantity": 4 },
+  "channels": [{ "dataType": "SO2 (ppm)", "addressId": 4, "status": "Normal" }]
+}
+```
+
+ก่อนใช้งานให้รัน [migration 0167](../../../../../backend/src/db/migrations/0167_add_parameter_device_baseline.ts) ซึ่งเพิ่ม `device_connection_configs.add_parameter_base_json` สำหรับเก็บเฉพาะรหัสอ้างอิงประวัติภายในระบบ การกู้ค่าที่เคยหายก่อนใช้รุ่นนี้ต้องตรวจประวัติของจุดและคำขอแยกต่างหาก
+
+ผู้ดูแลตรวจประวัติแบบอ่านอย่างเดียวได้จาก `backend/` ด้วย [เครื่องมือตรวจค่าที่หาย](../../../../../backend/scripts/find-lost-add-parameter-configs.ts) โดยเรียก `npx tsx scripts/find-lost-add-parameter-configs.ts --recent 50` หรือระบุ `--station-id S2002` แทน `--recent 50` ตรวจ `missingParameters` และ `priorCandidates` ก่อนพิจารณากู้ข้อมูล ส่วน `restoredParameters` หมายถึงช่องเดิมที่เคยขาดระหว่างคำขอแล้วกลับมามีในชุดปัจจุบัน ต้องเทียบค่ารายช่องก่อนสรุปว่าตรงกับประวัติ เครื่องมือนี้ไม่แก้ข้อมูล
+
 ## เลิกใช้ Test mode
 
 คงฟิลด์ `testMode` ใน payload และตำแหน่ง response เดิมทั้งหมด โดย response คืน `false` เสมอทั้ง `channels[]`, `parameterMappings[]`, `rawConfigs.channels[]` และ config ที่ฝังในรายละเอียดคำขอ/รายการจุด แม้ข้อมูลเก่าเก็บ `true`. Payload เดิมที่ส่ง `true` ยังผ่าน validation แต่บันทึกและใช้งานเป็น `false`; `status` เช่น `Normal` หรือ `Maintenance` เป็นอีก field และยังทำงานตามเดิม
@@ -255,7 +284,7 @@ GET ทั้งสอง endpoint คืน `connectionForms[].type: "DCON"`, `
 
 ใช้ได้กับ CEMS และ WPMS แยกตามพารามิเตอร์ของแต่ละอุปกรณ์ ส่ง `oxygenCorrection7Percent` ใน `channels[]` สำหรับ config เดี่ยว, `configs[].channels[]` สำหรับ batch หรือ `config.channels[]` สำหรับ form payload รูปแบบหลายอุปกรณ์จับคู่ channel กับอุปกรณ์ด้วย `deviceCode` ตามกติกาเดิม
 
-ส่ง JSON boolean `true` หรือ `false` เท่านั้น ค่าชนิด `null`, สตริง และตัวเลขใน channel ที่จะบันทึกตอบ `400 VALIDATION_ERROR` สำหรับ form payload ระบบจับคู่ channel กับอุปกรณ์ก่อนตรวจชนิดข้อมูล เมื่อแทนที่ config แล้วละฟิลด์ ค่าของแถวนั้นจะเป็น `false` รวมกรณีที่เคยบันทึกเป็น `true` ข้อมูลเดิมที่ยังไม่มีค่าจะอ่านเป็น `false`
+ส่ง JSON boolean `true` หรือ `false` เท่านั้น ค่าชนิด `null`, สตริง และตัวเลขใน channel ที่จะบันทึกตอบ `400 VALIDATION_ERROR` สำหรับ form payload ระบบจับคู่ channel กับอุปกรณ์ก่อนตรวจชนิดข้อมูล เมื่อแทนที่ config แล้วละฟิลด์ ค่าของแถวนั้นจะเป็น `false` รวมกรณีที่เคยบันทึกเป็น `true` ข้อมูลเดิมที่ยังไม่มีค่าจะอ่านเป็น `false` เฉพาะ `ADD_PARAMETER` ช่องเดิมจะคงค่า `oxygenCorrection7Percent` ที่บันทึกไว้ทั้งตอนเพิ่มและยกเลิกคำขอ
 
 ผล POST คืนค่าที่บันทึกใน `data.channels[]` หรือ `data[].channels[]` เมื่อได้ผลหลายสถานี ผล GET คืน boolean ใน `data.parameterMappings[]` และ `data.rawConfigs.channels[]` โดยแถว prefill ที่ยังไม่มีการตั้งค่าเป็น `false` ส่วน config ที่แนบกับรายละเอียดคำขอหรือจุดตรวจวัดจะคืน boolean ใน `deviceConfigs[].channels[]`
 
@@ -269,7 +298,7 @@ GET ทั้งสอง endpoint คืน `connectionForms[].type: "DCON"`, `
 
 `scaleMin`, `scaleMax`, `gain` ใช้ได้กับทุก `valueFormat` และทุก protocol ไม่ได้จำกัดเฉพาะ `16bit`. ช่องว่างให้ส่ง `null`; ไม่รับ numeric string, สตริงว่าง, boolean, object, array หรือค่าที่ไม่ใช่ finite number. `quantity` ของ Modbus TCP ใช้กติกาชนิดข้อมูลเดียวกันกับ RTU. ค่าผิดชนิดตอบ `400 VALIDATION_ERROR` ก่อนแทนที่ข้อมูลเดิม
 
-config เดี่ยวใช้ `channels[]` และ `settings.quantity` ที่ root; หลายอุปกรณ์หรือจุดที่เชื่อมต่อแล้วใช้ `config.channels[]` จับคู่ด้วย `deviceCode` และ `config.device[].settings.quantity`. Batch `configs[]` ใช้ field ชุดเดียวกันในแต่ละ config. การบันทึกเป็นการแทนที่ค่าเดิม: ส่ง `null` หรือไม่ส่ง Scale/Gain จะล้างเป็น `null` ไม่รักษาค่าเดิมให้อัตโนมัติ
+config เดี่ยวใช้ `channels[]` และ `settings.quantity` ที่ root; หลายอุปกรณ์หรือจุดที่เชื่อมต่อแล้วใช้ `config.channels[]` จับคู่ด้วย `deviceCode` และ `config.device[].settings.quantity`. Batch `configs[]` ใช้ field ชุดเดียวกันในแต่ละ config. สำหรับช่องที่เขียนทับได้ การส่ง `null` หรือละ Scale/Gain จะล้างเป็น `null` ยกเว้นช่องเดิมที่ระบบรักษาไว้ใน [`ADD_PARAMETER`](#add-parameter-device-configs)
 
 ตัวอย่าง config เดี่ยวสำหรับ POST ทั้งสอง endpoint (พารามิเตอร์ต้องอยู่ในรายชื่อที่อนุญาตของจุดจริง):
 
@@ -341,7 +370,7 @@ Client ไม่ส่ง primary key/foreign key ของตารางโด
 | channel `id` | primary key | backend สร้าง |
 | channel `configId` | foreign key ไปยัง config | backend กำหนดหลังสร้าง config |
 
-เมื่อมี `deviceCode` ใช้ `(stationId, deviceCode)` เป็น identity ของอุปกรณ์ภายในคำขอหรือชุดปัจจุบันเดียวกัน โดย `protocol` เป็นค่าที่เปลี่ยนได้ การบันทึกอุปกรณ์เดิมด้วย protocol ใหม่จะแทนที่ config และ channels เก่าของอุปกรณ์นั้นด้วย soft delete ไม่สร้างอุปกรณ์ซ้อนอีกชุด เมื่อ `deviceCode` เป็น `null` ยังคงใช้ `(stationId, protocol, null)` เพื่อรักษาอุปกรณ์ legacy ที่แยกตาม protocol
+เมื่อมี `deviceCode` ใช้ `(stationId, deviceCode)` เป็น identity ของอุปกรณ์ภายในคำขอหรือชุดปัจจุบันเดียวกัน โดย `protocol` เป็นค่าที่เปลี่ยนได้ นอกกรณี `ADD_PARAMETER` การบันทึกอุปกรณ์เดิมด้วย protocol ใหม่จะแทนที่ config และ channels เก่าของอุปกรณ์นั้นด้วย soft delete ไม่สร้างอุปกรณ์ซ้อนอีกชุด เมื่อ `deviceCode` เป็น `null` ยังคงใช้ `(stationId, protocol, null)` เพื่อรักษาอุปกรณ์ legacy ที่แยกตาม protocol
 
 ใน batch เดียวกันห้ามส่ง identity ซ้ำ แม้เลือกคนละ protocol สำหรับ `deviceCode` เดียวกัน หากเป็นอุปกรณ์คนละตัว ให้ใช้ `deviceCode` ต่างกัน ส่วน `addressId` ไม่ใช่ primary key/foreign key และยังเป็น `null` หรือซ้ำกันได้
 
@@ -351,7 +380,7 @@ Client ไม่ส่ง primary key/foreign key ของตารางโด
 
 สำหรับข้อมูลเก่าที่ซ้ำ ฟอร์ม GET ของคำขอและจุดปัจจุบันใช้กติกาเดียวกันก่อนสร้าง `connectionForms`, `deviceCodeOptions`, `parameterMappings` และ `rawConfigs`:
 
-- สำหรับคำขอที่มี `measurementInstruments.parameters` ให้กรอง channel ด้วยชื่อพารามิเตอร์พร้อมหน่วยในรายชื่อนั้น โดยเปรียบเทียบหลัง Unicode NFKC, trim, ยุบช่องว่างต่อเนื่อง และไม่แยกตัวพิมพ์ใหญ่เล็ก แล้วคืน label ตามรายชื่อก่อนตัดข้อมูลซ้ำ จึงรักษา Address เดิมที่ต่างกันเพียงตัวพิมพ์หรือช่องว่างขอบข้อความได้; ชื่อที่ระบุคนละหน่วยยังเป็นคนละพารามิเตอร์
+- สำหรับคำขอทั่วไปที่มี `measurementInstruments.parameters` ให้กรอง channel ด้วยชื่อพารามิเตอร์พร้อมหน่วยในรายชื่อนั้น โดยเปรียบเทียบหลัง Unicode NFKC, trim, ยุบช่องว่างต่อเนื่อง และไม่แยกตัวพิมพ์ใหญ่เล็ก แล้วคืน label ตามรายชื่อก่อนตัดข้อมูลซ้ำ จึงรักษา Address เดิมที่ต่างกันเพียงตัวพิมพ์หรือช่องว่างขอบข้อความได้; ชื่อที่ระบุคนละหน่วยยังเป็นคนละพารามิเตอร์
 - เลือก config ที่ `updatedAt` ล่าสุดต่อ identity ภายใน station และ request เดียวกัน หากเวลาเท่ากันใช้ `id` มากที่สุด; `deviceCode: null` ยังคงแยก protocol
 - ใน config ที่เลือก หากชื่อพารามิเตอร์พร้อมหน่วยซ้ำ ให้เลือกแถวที่มี `addressId` ก่อน ตามด้วยแถวที่มีค่าตั้งค่ามากกว่า แล้วใช้แถวแรกที่บันทึกเมื่อเท่ากัน โดยเก็บค่าทั้งแถว ไม่ผสมค่าจากหลายแถว
 - การอ่านไม่แก้ฐานข้อมูลและไม่ลบประวัติ การอ่าน config เดียวด้วย `:configId` ยังคงใช้ ID ที่ระบุและตัดเฉพาะ channel ซ้ำใน config นั้น
@@ -360,7 +389,7 @@ Client ไม่ส่ง primary key/foreign key ของตารางโด
 
 ## `GET /api/v1/cems-wpms-requests/:id/device-configs`
 
-อ่านข้อมูลสำหรับ prefill dialog จาก config ของ request ที่ผู้เรียกมีสิทธิ์อ่าน และตอบ `200 OK`
+อ่านข้อมูลสำหรับ prefill dialog จาก config ของ request ที่ผู้เรียกมีสิทธิ์อ่าน และตอบ `200 OK` สำหรับ [`ADD_PARAMETER`](#add-parameter-device-configs) ระหว่างรอตั้งค่า ระบบรวมช่องเดิมของจุดเข้ากับพารามิเตอร์ที่ขอเพิ่มด้วย
 
 ### Authentication And Permission
 
@@ -504,14 +533,15 @@ GET /api/v1/cems-wpms-requests/101/device-configs?stationId=CEMS-0001%2F2569
 | `401` | `UNAUTHORIZED` | token ไม่ถูกต้องหรือหมดอายุ | login ใหม่ |
 | `403` | `FORBIDDEN` | ไม่มี permission | ซ่อน action หรือแจ้งสิทธิ์ไม่เพียงพอ |
 | `404` | `NOT_FOUND` | ไม่พบ request/config หรือ request อยู่นอก data scope | refresh รายการ |
+| `409` | `CONFLICT` | ยืนยันเจ้าของจุดเดิมใน `ADD_PARAMETER` ไม่ได้ | โหลดจุดของโรงงานและระบบที่เลือกใหม่ |
 
 ## `POST /api/v1/cems-wpms-requests/:id/device-configs`
 
-บันทึกอุปกรณ์แบบแทนที่ทั้งชุดของแต่ละ `stationId` ที่ส่งมา ระหว่างสถานะ `WAITING_CONNECTION` และตอบ `201 Created`
+บันทึกอุปกรณ์ระหว่างสถานะ `WAITING_CONNECTION` และตอบ `201 Created` สำหรับ [`ADD_PARAMETER`](#add-parameter-device-configs) ระบบรวมช่องใหม่กับชุดเดิม คำขอประเภทอื่นใช้กติกาแทนที่ด้านล่าง
 
 <a id="request-station-replacement"></a>
 
-### การแทนที่รายการอุปกรณ์
+### การแทนที่รายการอุปกรณ์สำหรับคำขอประเภทอื่น
 
 ส่งอุปกรณ์ทั้งหมดที่ต้องการเก็บไว้ของแต่ละ station ในครั้งเดียว กติกานี้ใช้เหมือนกันทั้ง config เดี่ยว, `{ "configs": [...] }` และ `{ "config": { "stationId", "device", "channels", "statusManagement" } }` แม้ส่งเหลือเพียงหนึ่งอุปกรณ์
 
@@ -650,11 +680,13 @@ Client ที่เคยส่งทีละอุปกรณ์เพื่�
 | `400` | `VALIDATION_ERROR` | `settings.readFunction` ของ Modbus ไม่ใช่ `READ_INPUT` / `READ_HOLDING` รวม `null` และสตริงว่าง | เลือกค่าจาก enum หรือละ property เมื่อไม่เลือก |
 | `400` | `BAD_REQUEST` | identity อุปกรณ์ซ้ำใน batch แม้เลือกต่าง protocol | ส่งหนึ่ง config ต่ออุปกรณ์; ใช้ `deviceCode` ต่างกันสำหรับคนละอุปกรณ์ |
 | `400` | `BAD_REQUEST` | station ไม่อยู่ใน request, parameter ไม่อยู่ในจุด หรือ request ไม่ได้อยู่สถานะ `WAITING_CONNECTION` | refresh request และเลือก station/parameter ใหม่ |
+| `400` | `BAD_REQUEST` | `ADD_PARAMETER` ส่งพารามิเตอร์นอกชุดเดิมและชุดที่ขอเพิ่ม หรือตารางสถานะใหม่ทับซ้อนกับตารางเดิม | โหลดฟอร์มอีกครั้ง ตรวจชื่อพร้อมหน่วยและช่วงเวลา |
 | `400` | `BAD_REQUEST` | ส่ง `settings.dbPass = "********"` แต่ไม่มีรหัสจริงเดิมให้รักษา | ให้ผู้ใช้กรอกรหัสฐานข้อมูลจริงใหม่ |
 | `401` | `UNAUTHORIZED` | token ไม่ถูกต้องหรือหมดอายุ | login ใหม่ |
 | `403` | `FORBIDDEN` | ไม่มี edit permission หรืออยู่นอก scope/assignment | ซ่อน action หรือแจ้งสิทธิ์ไม่เพียงพอ |
 | `404` | `NOT_FOUND` | ไม่พบ request | refresh รายการ |
 | `409` | `CONFLICT` | request ถูกยกเลิกหรือพ้น `WAITING_CONNECTION` หลัง validation ก่อนบันทึกจริง | refresh request และไม่ retry อัตโนมัติ |
+| `409` | `CONFLICT` | `ADD_PARAMETER` ยืนยันเจ้าของจุดไม่ได้ ชนกับคำขออื่นที่กำลังตั้งค่าจุดเดียวกัน หรือพยายามเปลี่ยน protocol ของอุปกรณ์เดิม | ตรวจจุดและคำขอที่ยังดำเนินการอยู่ ใช้ protocol เดิมหรือแยกรหัสอุปกรณ์ใหม่ |
 
 ## `GET /api/v1/connected-measurement-points/:stationId/device-configs`
 
@@ -920,13 +952,14 @@ Response ใช้ schema เดียวกับ [POST ของ request](#suc
 - DCON OpenAPI tests: [`dcon-device-config.openapi.test.ts`](../../../../../backend/tests/unit/dcon-device-config.openapi.test.ts)
 - Serial ASCII migration: [`0147_allow_serial_ascii_device_protocol.ts`](../../../../../backend/src/db/migrations/0147_allow_serial_ascii_device_protocol.ts)
 - Serial ASCII / Modbus API และ OpenAPI: [`device-config-protocols.api.test.ts`](../../../../../backend/tests/unit/device-config-protocols.api.test.ts), [`device-config-protocols.openapi.api.test.ts`](../../../../../backend/tests/unit/device-config-protocols.openapi.api.test.ts)
+- ทดสอบเพิ่มพารามิเตอร์ 3+1 และการยกเลิกใน [`add-parameter-device-configs.api.test.ts`](../../../../../backend/tests/unit/add-parameter-device-configs.api.test.ts)
 - การลบอุปกรณ์ระหว่างคำขอ, Worker, scope และ rollback: [`device-config-request-replacement.api.test.ts`](../../../../../backend/tests/unit/device-config-request-replacement.api.test.ts), [`device-config-request-replacement.openapi.test.ts`](../../../../../backend/tests/unit/device-config-request-replacement.openapi.test.ts)
 - Migration checks: [`serial-ascii-protocol.migration.test.ts`](../../../../../backend/tests/unit/serial-ascii-protocol.migration.test.ts), [`serial-ascii-protocol.sql-server.test.ts`](../../../../../backend/tests/integration/serial-ascii-protocol.sql-server.test.ts)
 - [หลักฐาน TDD และข้อจำกัดการตรวจ SQL Server](../../../evidence/connection-requests/serial-ascii-modbus-read-function.md)
 
 ## พารามิเตอร์หลังอนุมัติคำขอแก้ไขจุดตรวจวัด
 
-`GET /api/v1/connected-measurement-points/:stationId/device-configs` รวมถึงเส้นทาง annual code อ่าน parameter list จาก active connected point หลังตรวจสิทธิ์ แล้วรวมกับ active device configs ส่วน API ที่ขึ้นต้นด้วย `/cems-wpms-requests/:id/` ยังคงอ่าน snapshot ของคำขอนั้น
+`GET /api/v1/connected-measurement-points/:stationId/device-configs` รวมถึงเส้นทาง annual code อ่าน parameter list จาก active connected point หลังตรวจสิทธิ์ แล้วรวมกับ active device configs ส่วนแบบตั้งค่าในคำขอทั่วไปอ่าน snapshot ของคำขอนั้น ดูข้อยกเว้นสำหรับ [`ADD_PARAMETER`](#add-parameter-device-configs)
 
 | Field | พฤติกรรม |
 | --- | --- |

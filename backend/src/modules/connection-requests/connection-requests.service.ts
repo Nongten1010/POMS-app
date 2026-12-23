@@ -21,6 +21,7 @@ import { isFactoryType88 } from '../../shared/utils/factory-type-scope';
 import { toCanonicalStatusDateTime } from '../device-connections/device-connection-status-datetime';
 import { deviceConnectionsService } from '../device-connections/device-connections.service';
 import { normalizeDeviceConfigsForForm } from '../device-connections/normalize-device-config-form';
+import { mergeSchedules } from '../device-connections/add-parameter-device-configs';
 import type {
   CreateDeviceConnectionConfigInput,
   CreateDeviceConnectionConfigsInput,
@@ -857,6 +858,25 @@ export const connectionRequestsService = {
     regionalAccess?: RegionalAccessDTO | null,
   ): Promise<DeviceConfigFormDetailDTO> {
     const request = await this.getById(id, actorUserId, viewScope, regionalAccess);
+    if (
+      request.requestType === CONNECTION_REQUEST_TYPE.ADD_PARAMETER &&
+      request.status === CONNECTION_REQUEST_STATUS.WAITING_CONNECTION
+    ) {
+      const target = findMonitoringPoint(request, stationId);
+      if (!target?.pointCode)
+        throw new NotFoundError('Measurement point not found for this request');
+      const { point, configs } = await deviceConnectionsService.getAdditionForm(
+        id,
+        target.pointCode,
+      );
+      const formRequest = {
+        ...request,
+        measurementPoints: request.measurementPoints.map((item) =>
+          item.id === target.id ? { ...item, parameters: point.parameters } : item,
+        ),
+      };
+      return toDeviceConfigFormDetail(formRequest, configs, point.stationId, true);
+    }
     const configs = await deviceConnectionsService.listByRequestId(id);
     return toDeviceConfigFormDetail(request, configs, stationId);
   },
@@ -1761,6 +1781,10 @@ export const connectionRequestsService = {
     await ensureRequestEditAccess(id, actorUserId, editScope, regionalAccess);
     ensureStatus(request, [CONNECTION_REQUEST_STATUS.WAITING_CONNECTION]);
     ensureStationBelongsToRequest(request, input.stationId);
+    if (request.requestType === CONNECTION_REQUEST_TYPE.ADD_PARAMETER) {
+      const saved = await deviceConnectionsService.saveAddition([input], actorUserId, id);
+      return toDeviceConfigPayloadResponse(saved);
+    }
     ensureStatusScheduleParametersBelongToRequest(request, input);
 
     const created = await deviceConnectionsService.createForRequest(input, actorUserId, id);
@@ -1779,14 +1803,15 @@ export const connectionRequestsService = {
     ensureStatus(request, [CONNECTION_REQUEST_STATUS.WAITING_CONNECTION]);
     for (const config of input.configs) {
       ensureStationBelongsToRequest(request, config.stationId);
-      ensureStatusScheduleParametersBelongToRequest(request, config);
+      // ADD_PARAMETER validates against the union under the station lock.
+      if (request.requestType !== CONNECTION_REQUEST_TYPE.ADD_PARAMETER)
+        ensureStatusScheduleParametersBelongToRequest(request, config);
     }
 
-    const created = await deviceConnectionsService.createManyForRequest(
-      input.configs,
-      actorUserId,
-      id,
-    );
+    const created =
+      request.requestType === CONNECTION_REQUEST_TYPE.ADD_PARAMETER
+        ? await deviceConnectionsService.saveAddition(input.configs, actorUserId, id)
+        : await deviceConnectionsService.createManyForRequest(input.configs, actorUserId, id);
     return toDeviceConfigPayloadResponse(created);
   },
 
@@ -2379,9 +2404,10 @@ function toDeviceConfigFormDetail(
   const monitoringPointParameterOptions = useLiveParameters
     ? (monitoringPoint?.parameters ?? [])
     : getDeviceConfigParameterOptions(monitoringPoint);
+  const isAddition = request.requestType === CONNECTION_REQUEST_TYPE.ADD_PARAMETER;
   const allowedParameterOptions = useLiveParameters
     ? monitoringPointParameterOptions
-    : instrumentParameterOptions.length > 0
+    : !isAddition && instrumentParameterOptions.length > 0
       ? instrumentParameterOptions
       : null;
   const stationConfigs = normalizeDeviceConfigsForForm(
@@ -2419,9 +2445,9 @@ function toDeviceConfigFormDetail(
     connectionForms.length > 0
       ? connectionForms.map((connection) => connection.deviceCode)
       : [toDeviceCode(stationId, 0)];
-  const savedStatusManagement = stationConfigs.find(
-    (config) => config.statusManagement,
-  )?.statusManagement;
+  const savedStatusManagement = isAddition
+    ? mergeSchedules(stationConfigs)
+    : stationConfigs.find((config) => config.statusManagement)?.statusManagement;
   const statusManagement = normalizeStatusManagementDateTimes(
     savedStatusManagement ?? {
       selectedParameters: ['ทั้งหมด'],

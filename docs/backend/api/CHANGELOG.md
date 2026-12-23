@@ -1,5 +1,16 @@
 # API Breaking Changes
 
+<a id="add-parameter-device-preservation"></a>
+
+## 2026-12-23 — เก็บการตั้งค่าเดิมเมื่อเพิ่มพารามิเตอร์
+
+- **Affected canonical docs:** [ตั้งค่าอุปกรณ์](./menus/connection-requests/device-configs.md#add-parameter-device-configs), [ยกเลิกคำขอ](./menus/connection-requests/operator-cancel-request.md), [Worker](./integrations/device-configs/README.md)
+- **Impact:** เฉพาะ `ADD_PARAMETER` ที่ `/cems-wpms-requests/:id/device-configs` การละอุปกรณ์หรือช่องเดิมจะไม่ลบค่าที่ใช้งานอยู่ การยกเลิกคืนชุดเดิมหากมีหลักฐานอ้างอิงและค่าปัจจุบันยังมาจากคำขอนั้น
+- **Migration:** รัน `0167_add_parameter_device_baseline.ts` ก่อนใช้ Backend รุ่นนี้ โหลดฟอร์มใหม่ ส่งเฉพาะพารามิเตอร์ที่เพิ่มหรือทั้งชุดก็ได้ หากพบ `409 CONFLICT` ให้ตรวจเจ้าของจุดและคำขออื่นที่กำลังตั้งค่าจุดเดียวกัน การแก้หรือลบค่าปัจจุบันโดยตรงให้ใช้ `/connected-measurement-points/:stationId/device-configs` ค่าที่หายไปก่อนหน้านี้ต้องตรวจประวัติแยกต่างหาก
+- **Old contract:** [แทนที่ทั้งจุด](#request-device-station-replacement) ทุกประเภทคำขอ
+- **New contract:** แบบเพิ่มพารามิเตอร์แสดงค่าที่ตั้งไว้พร้อมแถวใหม่ บันทึกแล้วคืนชุดรวมให้ผู้ใช้และ Worker คำขอประเภทอื่นและการแก้ค่าปัจจุบันโดยตรงยังแทนที่ทั้งจุด
+- **Breaking change:** yes — client ที่เคยลบช่องเดิมผ่านคำขอเพิ่มพารามิเตอร์โดยละช่องนั้นต้องเปลี่ยนไปใช้การแก้ค่าปัจจุบัน
+
 <a id="bod-cod-province-approval-track"></a>
 
 ## 2026-12-03 — เลือกสายอนุมัติ BOD/COD ตามพื้นที่จังหวัด

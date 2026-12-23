@@ -216,7 +216,7 @@ const statusManagementValueSchema = z
   .nullable()
   .optional();
 
-const statusManagementSchema = z
+export const statusManagementSchema = z
   .preprocess(preferExplicitStatusSchedules, statusManagementValueSchema)
   .transform(normalizeStatusManagement);
 

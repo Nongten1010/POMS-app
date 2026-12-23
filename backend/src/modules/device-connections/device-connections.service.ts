@@ -69,6 +69,24 @@ export const deviceConnectionsService = {
     return deviceConnectionsRepository.listByRequestId(requestId);
   },
 
+  getAdditionForm(requestId: number, stationId: string) {
+    return deviceConnectionsRepository.getAdditionForm(requestId, stationId);
+  },
+
+  saveAddition(
+    inputs: CreateDeviceConnectionConfigInput[],
+    actorUserId: number,
+    requestId: number,
+  ) {
+    ensureBatchDeviceKeysAreUnique(inputs);
+    // Resolve credentials only from the verified owner under the live-point lock.
+    return deviceConnectionsRepository.replaceManyForRequestAndActiveSettings(
+      inputs,
+      actorUserId,
+      requestId,
+    );
+  },
+
   async create(
     input: CreateDeviceConnectionConfigInput,
     actorUserId: number,

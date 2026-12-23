@@ -102,6 +102,7 @@
 - เก็บ request, factory snapshot, measurement points, documents และ point codes เป็นประวัติ.
 - ค่าเริ่มต้นพักการยกเลิกอัตโนมัติเมื่อพ้นกำหนด การยกเลิกโดยผู้ประกอบการยังใช้ endpoint นี้ได้ตามสถานะที่อนุญาต ดู [กำหนดตั้งค่าและยืนยันการเชื่อมต่อ](./README.md#connection-setup-deadline)
 - ปิดใช้งาน device configs ของคำขอ (`request_id`) และสำเนา current ที่ `source_request_id` ตรงคำขอ พร้อม `device_measurement_channels` ด้วย soft delete (`deleted_at`, `updated_at`, `updated_by`) ใน transaction เดียวกับสถานะและ history; ไม่ลบแถวหรือค่าตั้งค่าเดิมถาวร และไม่แตะ config ของคำขออื่นหรือ config อิสระ แม้ใช้ station เดียวกัน. การยกเลิกโดยเจ้าหน้าที่และหมดเวลาอัตโนมัติใช้กติกาเดียวกัน หากปิด config ไม่สำเร็จให้ rollback การยกเลิกทั้งหมด.
+- เมื่อยกเลิก [`ADD_PARAMETER`](./device-configs.md#add-parameter-device-configs) ระบบคืนชุดเดิมก่อนบันทึกครั้งแรกเมื่อมีหลักฐานอ้างอิงและ `source_request_id` ของชุดปัจจุบันยังตรงคำขอนี้ หากมีผู้บันทึกค่าปัจจุบันแยกภายหลัง ระบบคงค่าที่บันทึกภายหลังไว้ กติกานี้ใช้กับการยกเลิกโดยผู้ประกอบการ เจ้าหน้าที่ และการยกเลิกอัตโนมัติ
 - การบันทึก config ล็อกคำขอและตรวจ `WAITING_CONNECTION` ซ้ำใน transaction; คำสั่งที่มาถึงหลังยกเลิกตอบ `409 CONFLICT` แทนการสร้าง config กลับมา ดู [การบันทึก config](./device-configs.md#validation-and-business-rules).
 - แม้เก็บ device configs เป็นประวัติ [Integration device config](../../integrations/device-configs/README.md#สถานะคำขอและการเลือก-config) จะไม่ใช้ config ของคำขอ `CANCELED` รวมสำเนา current; ตรวจสถานะต้นทางทุกครั้งทั้งการยกเลิกโดยผู้ใช้และอัตโนมัติ
 - รหัสจากคำขอ `CANCELED` ที่ยังไม่เคยเชื่อมต่อ เช่น `P0267` สามารถนำไปใช้กับคำขอใหม่ของโรงงานเดิมและ `systemType` เดิมได้ รวมคำขอที่ยกเลิกไว้ก่อน deploy การยกเลิกยังเก็บการจองเดิมไว้; backend ตรวจและเปลี่ยนเจ้าของการจองอย่างปลอดภัยใน transaction ตอน [กำหนดรหัสให้คำขอใหม่](./request-payloads-and-validation.md#business-rules) หรือสร้าง direct connection โดยคงคำขอและจุดเก่าเป็นประวัติ รหัสที่เคยเชื่อมต่อแม้เลิกใช้งานแล้ว หรือยังมีจุดอื่น/live device config ใช้งานอยู่ ไม่เข้าเงื่อนไขนำกลับมาใช้
@@ -119,6 +120,7 @@
 | `403` | `FORBIDDEN` | ไม่มี edit permission หรืออยู่นอก scope/assignment | ซ่อน action และแจ้งว่าไม่มีสิทธิ์ |
 | `404` | `NOT_FOUND` | ไม่พบคำขอ | refresh รายการและปิดหน้ารายละเอียดเดิม |
 | `409` | `CONFLICT` | เป็น `CONNECTED`, `CANCELED`, `OFFICER_DIRECT_API` หรือมี action อื่นเปลี่ยนเป็นสถานะที่ยกเลิกไม่ได้ก่อน | refresh ด้วยข้อมูลล่าสุดและไม่ retry อัตโนมัติ |
+| `409` | `CONFLICT` | คำขอ `ADD_PARAMETER` มีรหัสอ้างอิงการตั้งค่าเดิมแต่ตรวจสอบจุด อุปกรณ์ หรือช่องเดิมไม่ได้ ระบบย้อนกลับทั้งการยกเลิกและการตั้งค่า | ให้ผู้ดูแลตรวจประวัติก่อนยกเลิกอีกครั้ง |
 
 กรณีสถานะไม่อนุญาต `error.details.currentStatus` คือสถานะที่ตรวจพบ และ `error.details.allowedStatuses` คือรหัสสถานะที่ยกเลิกได้ทั้ง 5 ค่า; กรณี source ไม่อนุญาตใช้ `error.details.submissionSource` แทน ตรวจ edit scope/assignment ก่อนส่งรายละเอียดเหล่านี้ และตรวจซ้ำหลังล็อกคำขอใน transaction
 

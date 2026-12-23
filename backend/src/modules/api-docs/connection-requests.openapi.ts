@@ -127,6 +127,7 @@ export function describeFactoryAreaWriteOperation(operation: OpenApiObject): voi
 }
 
 const canceledPointCodeReuseDescription =
+  'เมื่อยกเลิก ADD_PARAMETER ระบบคืนค่าก่อนบันทึกครั้งแรกเฉพาะชุดที่มีประวัติอ้างอิงและยังมาจากคำขอนี้ โดยไม่ทับค่าที่แก้แยกภายหลัง หากพบข้อมูลอ้างอิงแต่ตรวจสอบจุด อุปกรณ์ หรือช่องเดิมไม่ได้ ตอบ 409 CONFLICT และย้อนกลับทั้งรายการ. ' +
   'เมื่อยกเลิกโดยผู้ประกอบการ เจ้าหน้าที่ หรือหมดเวลาอัตโนมัติ ระบบ soft delete request device configs, current configs ที่ source_request_id ตรงกับคำขอ และ device_measurement_channels ใน transaction เดียวกับสถานะและประวัติ โดยเก็บแถวเดิมและไม่แตะ config ของคำขออื่นหรือ config อิสระ. รหัสเดิม เช่น P0267 จากคำขอ CANCELED ที่ยังไม่เคยเชื่อมต่อ ใช้กับคำขอใหม่ของโรงงานเดิมและ systemType เดิมได้. Backend ตรวจและเปลี่ยนเจ้าของการจองใน transaction ตอนกำหนดรหัส MANUAL_LEGACY หรือสร้าง direct connection โดยเก็บคำขอและจุดเดิมเป็นประวัติ; ใช้ได้กับคำขอที่ยกเลิกไว้ก่อน deploy ด้วย. กรณี config ค้างจากการยกเลิกในระบบรุ่นเก่า เช่น P0212 backend ตรวจเจ้าของการจองและโรงงาน/ระบบตรงกัน และไม่มีประวัติเชื่อมต่อจากคำขอเก่าหรือรหัส/alias ที่ถูกป้องกัน ก่อน soft delete configs ที่ผูกกับคำขอเก่าและ channels โดย updated_by เป็นผู้อนุมัติคำขอใหม่ ใน transaction เดียวกับการจองรหัส; หากขั้นตอนต่อมาล้มเหลว rollback ทั้งหมด ไม่ต้องยกเลิกคำขอเก่าซ้ำ. ห้ามนำรหัสที่เคยเชื่อมต่อ รวมแถวที่เลิกใช้งานแล้ว รหัสที่มีจุดอื่นใช้อยู่หรือมี live device config ของคำขออื่นหรือ config อิสระกลับมาใช้; กรณีไม่เข้าเงื่อนไขยังตอบ 409 CONFLICT reason POINT_CODE_ALREADY_ASSIGNED. ช่วงรหัส legacy และการออกเลข AUTO ไม่เปลี่ยน';
 
 const noDeviceSetupApprovalDescription =
@@ -192,18 +193,19 @@ const oxygenCorrection7PercentField: OpenApiObject = {
     'เปิดการคำนวณ O₂ 7% ใน Worker สำหรับพารามิเตอร์ของอุปกรณ์นี้ ใช้กับ CEMS และ WPMS ข้อมูลเดิมหรือการบันทึกโดยละฟิลด์ใช้ false',
 };
 const deviceConfigIdentityDescription =
-  'เมื่อมี deviceCode ใช้ (stationId, deviceCode) เป็น identity ภายในคำขอหรือชุดปัจจุบันเดียวกัน; protocol เปลี่ยนได้และการบันทึกจะแทนที่ config กับ channels เก่าของอุปกรณ์นั้นแม้ต่าง protocol. เมื่อ deviceCode เป็น null ยังคงแยกตาม (stationId, protocol, null). ห้ามส่ง identity ซ้ำใน batch เดียวกัน: 400 BAD_REQUEST';
+  'เมื่อมี deviceCode ใช้ (stationId, deviceCode) เป็น identity ภายในคำขอหรือชุดปัจจุบันเดียวกัน; นอกกรณี ADD_PARAMETER เปลี่ยน protocol ได้และการบันทึกจะแทนที่ config กับ channels เก่าของอุปกรณ์นั้นแม้ต่าง protocol. เมื่อ deviceCode เป็น null ยังคงแยกตาม (stationId, protocol, null). ห้ามส่ง identity ซ้ำใน batch เดียวกัน: 400 BAD_REQUEST';
 const deviceChannelUniquenessDescription =
   'dataType รวมหน่วยต้องไม่ซ้ำภายในอุปกรณ์เดียวกัน โดยเปรียบเทียบหลัง normalize unit, Unicode NFKC, trim, ยุบช่องว่างต่อเนื่อง และไม่แยกตัวพิมพ์ใหญ่เล็ก; ซ้ำตอบ 400 VALIDATION_ERROR. พารามิเตอร์ต่างหน่วยหรือคนละอุปกรณ์ยังแยกกัน และ addressId ซ้ำหรือ null ได้';
 const deviceConfigFormNormalizationDescription =
-  'ฟอร์มตัดข้อมูลเก่าที่ซ้ำก่อนสร้าง connectionForms, deviceCodeOptions, parameterMappings และ rawConfigs: คำขอที่มี measurementInstruments.parameters ใช้รายชื่อนั้นกรอง channel โดยเปรียบเทียบชื่อพร้อมหน่วยหลัง Unicode NFKC, trim, ยุบช่องว่างต่อเนื่อง และไม่แยกตัวพิมพ์ใหญ่เล็ก แล้วคืน label ตามรายชื่อก่อนตัดข้อมูลซ้ำ; หน่วยต่างกันยังเป็นคนละพารามิเตอร์. ภายใน station/request/device เดียวกันเลือก config ที่ updatedAt ล่าสุด แล้วใช้ id มากสุดเมื่อเวลาเท่ากัน; deviceCode null ยังคงแยก protocol. Channel ที่ชื่อพร้อมหน่วยซ้ำเลือกแถวที่มี addressId ก่อน ตามด้วยแถวที่มีค่าตั้งค่ามากกว่า และแถวแรกที่บันทึกเมื่อเท่ากัน โดยใช้ทั้งแถว ไม่ผสมค่า. GET ไม่แก้ฐานข้อมูล';
+  'ฟอร์มตัดข้อมูลเก่าที่ซ้ำก่อนสร้าง connectionForms, deviceCodeOptions, parameterMappings และ rawConfigs: คำขอทั่วไปที่มี measurementInstruments.parameters ใช้รายชื่อนั้นกรอง channel โดยเปรียบเทียบชื่อพร้อมหน่วยหลัง Unicode NFKC, trim, ยุบช่องว่างต่อเนื่อง และไม่แยกตัวพิมพ์ใหญ่เล็ก แล้วคืน label ตามรายชื่อก่อนตัดข้อมูลซ้ำ; หน่วยต่างกันยังเป็นคนละพารามิเตอร์. ภายใน station/request/device เดียวกันเลือก config ที่ updatedAt ล่าสุด แล้วใช้ id มากสุดเมื่อเวลาเท่ากัน; deviceCode null ยังคงแยก protocol. Channel ที่ชื่อพร้อมหน่วยซ้ำเลือกแถวที่มี addressId ก่อน ตามด้วยแถวที่มีค่าตั้งค่ามากกว่า และแถวแรกที่บันทึกเมื่อเท่ากัน โดยใช้ทั้งแถว ไม่ผสมค่า. GET ไม่แก้ฐานข้อมูล';
 const serialAndReadFunctionDescription =
   'SERIAL_ASCII แยกจาก DCON_ASCII และใช้ serial settings เดิม; device address ใช้ settings.slaveId. MODBUS_RTU / MODBUS_TCP รองรับ settings.readFunction = READ_INPUT หรือ READ_HOLDING แบบ optional; ไม่รับ null/สตริงว่าง ไม่มี default และละ property เมื่อไม่เลือก. GET คืน values.readFunction เมื่อบันทึกไว้และไม่เพิ่มให้ protocol อื่น. ต้องรัน migration 0147_allow_serial_ascii_device_protocol ก่อนใช้งาน';
 const deviceScalingDescription =
   'valueFormat รองรับ 16bit โดยคงตัวเลือกเดิม; scaleMin, scaleMax, gain เป็น number/null แบบ optional สำหรับทุกรูปแบบค่า รับทศนิยมและค่าติดลบ รักษา 0 และไม่ส่งจะเก็บ null. MODBUS_TCP รองรับ settings.quantity เป็น number/null เช่นเดียวกับ RTU. เก็บ/คืนค่าโดยไม่คำนวณ Scale/Gain; ต้องรัน migration 0148_add_device_channel_scale_and_gain ก่อนใช้งาน';
 const deviceConfigWriteDescription = `${deviceConfigIdentityDescription}. ${deviceChannelUniquenessDescription}. ${retiredTestModeDescription}. ${serialAndReadFunctionDescription}. ${deviceScalingDescription}. oxygenCorrection7Percent รับเฉพาะ boolean ที่ channels[], configs[].channels[] หรือ config.channels[] การละฟิลด์เมื่อบันทึกใช้ false. settings.dbPass = ******** รักษารหัสจริงได้เฉพาะ active config ที่ stationId + protocol + deviceCode ตรงกัน; เมื่อเปลี่ยน protocol แล้วไม่มีรหัสที่ตรงกัน ต้องกรอกรหัสจริงใหม่ มิฉะนั้นตอบ 400 BAD_REQUEST`;
 const requestDeviceConfigReplacementDescription =
-  'แทนที่อุปกรณ์ทั้งหมดของแต่ละ stationId ที่ส่งมา ทั้ง config เดี่ยว, configs[] และ config.device[]; ต้องส่งอุปกรณ์/channels/schedules ที่ต้องการเก็บให้ครบทุกครั้ง. อุปกรณ์ที่ไม่ส่งมาจะถูก soft delete พร้อม channels ทั้ง request snapshot ของคำขอนี้และ current settings ใน transaction เดียวกัน; ไม่แก้ snapshot ของคำขออื่นหรือ station ที่ไม่ส่งมา. ส่ง P0002/01 ตัวเดียวหลังเคยมี P0002/01 และ P0002/02 จะเหลือเฉพาะ P0002/01; Worker ไม่คืน current config ที่ลบไปแล้ว. configs: [] หรือ config.device: [] ตอบ 400 VALIDATION_ERROR และไม่ลบข้อมูล';
+  'สำหรับ ADD_PARAMETER ส่งเฉพาะพารามิเตอร์ใหม่หรือส่งครบชุดได้ ระบบคงอุปกรณ์ การตั้งค่า channels และ schedules เดิม รวมถึง oxygenCorrection7Percent ของช่องเดิม บันทึกซ้ำไม่เพิ่มช่องซ้ำ และคืนชุดรวมตาม stationId ให้ทั้งผู้บันทึกและ Worker. พารามิเตอร์นอกชุดเดิมและชุดที่ขอเพิ่ม หรือตารางสถานะที่ทับซ้อนกับของเดิม ตอบ 400 BAD_REQUEST หากเจ้าของจุดไม่ตรง ชนกับคำขออื่นที่ยังดำเนินการอยู่ หรือพยายามเปลี่ยน protocol ของอุปกรณ์เดิม ตอบ 409 CONFLICT. ' +
+  'สำหรับคำขอประเภทอื่น แทนที่อุปกรณ์ทั้งหมดของแต่ละ stationId ที่ส่งมา ทั้ง config เดี่ยว, configs[] และ config.device[]; ต้องส่งอุปกรณ์/channels/schedules ที่ต้องการเก็บให้ครบทุกครั้ง. อุปกรณ์ที่ไม่ส่งมาจะถูก soft delete พร้อม channels ทั้ง request snapshot ของคำขอนี้และ current settings ใน transaction เดียวกัน; ไม่แก้ snapshot ของคำขออื่นหรือ station ที่ไม่ส่งมา. ส่ง P0002/01 ตัวเดียวหลังเคยมี P0002/01 และ P0002/02 จะเหลือเฉพาะ P0002/01; Worker ไม่คืน current config ที่ลบไปแล้ว. configs: [] หรือ config.device: [] ตอบ 400 VALIDATION_ERROR และไม่ลบข้อมูล';
 const deviceConfigBadRequestResponse: OpenApiObject = {
   description:
     '400 VALIDATION_ERROR เมื่อพารามิเตอร์ซ้ำภายในอุปกรณ์, readFunction ของ Modbus ไม่ใช่ READ_INPUT/READ_HOLDING (รวม null/สตริงว่าง), scaleMin/scaleMax/gain หรือ quantity ของ Modbus ไม่ใช่ number/null, oxygenCorrection7Percent ของ channel ที่จะบันทึกไม่ใช่ boolean หรือโครงสร้าง payload ไม่ถูกต้อง; 400 BAD_REQUEST เมื่อ identity อุปกรณ์ซ้ำใน batch, station/parameter ไม่อยู่ในขอบเขตคำขอ หรือไม่มีรหัสฐานข้อมูลจริงให้รักษา',
@@ -304,7 +306,8 @@ const currentDeviceConfigFormSchema: OpenApiObject = {
         parameterOptions: {
           type: 'array',
           items: { type: 'string' },
-          description: 'พารามิเตอร์ล่าสุดที่อนุมัติแล้วจาก active connected point',
+          description:
+            'พารามิเตอร์พร้อมหน่วยของจุดที่เลือก ในแบบ ADD_PARAMETER รวมรายการเดิมกับรายการที่ขอเพิ่ม',
         },
         parameterMappings: {
           type: 'array',
@@ -477,7 +480,7 @@ const requestEditAccessDescription =
 const resubmitPointReplacementDescription =
   'เมื่อส่งแบบแก้ไข จุด active ที่มีรหัสและยังอยู่ในฟอร์มคง ID เดิม, pointCode เดิม, assignment metadata และเจ้าของการจองเดิม; แก้เฉพาะรายละเอียดจุด. จับคู่ด้วย pointCode เดิมโดย trim และไม่แยกตัวพิมพ์ หรือชื่อเดิมเมื่อไม่ส่งรหัส; หากคำขอและ payload มีจุดเดียวสามารถเปลี่ยนชื่อโดยไม่ส่งรหัสได้. ไม่จับคู่ตามลำดับ array. เมื่อส่งรหัสเดิมเพื่อระบุแต่ละจุด สามารถสลับหรือวนชื่อ pointName ระหว่างจุดได้หากชื่อสุดท้ายไม่ซ้ำกัน โดยบันทึกทั้งชุดใน transaction เดียว. เมื่อคำขอมีจุดที่ได้รับรหัสแล้ว รหัสที่ส่งต้องเป็นรหัสเดิมของจุดในคำขอเท่านั้น; รหัสอื่นหรืออ้างจุดเดิมซ้ำตอบ 400 BAD_REQUEST พร้อม reason POINT_CODE_READ_ONLY และ path measurementPoints.i.pointCode. หากหลายจุดจับคู่ไม่ได้และยังมีจุดเดิมที่มีรหัสเหลืออยู่ ตอบ POINT_CODE_IDENTITY_REQUIRED ที่ path measurementPoints ให้ส่งรหัสเดิมเพื่อระบุจุด. หากทะเบียนของจุดที่จะเก็บหายหรือเจ้าของ/assignment mode ไม่ตรง ตอบ 409 CONFLICT พร้อม reason POINT_CODE_RESERVATION_MISMATCH, path measurementPoints.i.pointCode, requestId, measurementPointId และ pointCode. จุดใหม่ต้องไม่กำหนดรหัสเอง; คำขอที่ยังไม่มีจุดได้รับรหัสจะล้าง client pointCode ตามเดิม. จุดที่มีรหัสซึ่งตัดออกจริงหรือแถว soft-delete เก่าจะถูกลบถาวรและคืนการจองหลังตรวจการอ้างอิง; จุดเดิมที่มีรหัสและยังอยู่ไม่ถูกลบหรือคืนรหัส. snapshot ของจุดที่ยังไม่มีรหัสยังถูกลบแล้วสร้างใหม่และได้รับ ID ใหม่ตาม flow เดิม แม้ยังอยู่ในฟอร์ม. ไม่เก็บแถวจุดที่ลบเป็นประวัติ แต่ยังเก็บตัวคำขอและ statusHistory. ADD_PARAMETER ยังคงแทนที่ snapshot ในคำขอและได้รับ ID ใหม่ แต่คง pointCode เดิมและไม่คืนการจองของจุดต้นทาง. จุดที่สร้างใหม่มี ID ใหม่ ให้ใช้ response ล่าสุดในการอนุมัติและส่ง pointCodeAssignments เฉพาะจุดที่ยังไม่มีรหัส; จุดที่มีรหัสแล้วไม่ต้องกำหนดซ้ำ. หากจุดเดิมในคำขอมีข้อมูลเชื่อมต่ออ้างอิงอยู่ รวมรายการที่เลิกใช้งานแล้วและจุดที่ต้องการเก็บไว้ ตอบ REQUEST_POINTS_ALREADY_CONNECTED; หากรหัสที่จะคืนยังมีผู้ใช้อื่นหรือคืนอย่างปลอดภัยไม่ได้ ตอบ POINT_CODE_RELEASE_BLOCKED. สองเหตุผลหลังเป็น 409 CONFLICT และมี details.path = measurementPoints และ requestId; POINT_CODE_RELEASE_BLOCKED อาจมี pointCode. ไม่มี partial update';
 const currentDeviceConfigDescription =
-  'อ่านพารามิเตอร์จาก active connected point หลังตรวจสิทธิ์; คง mapping เดิมที่ยังอยู่, ซ่อนช่องที่ถอดออก, เพิ่ม mapping ว่างสำหรับพารามิเตอร์ใหม่. rawConfigs แสดงเฉพาะค่าที่บันทึกจริง; request-specific device-configs ยังคง snapshot เดิม. ' +
+  'อ่านพารามิเตอร์จาก active connected point หลังตรวจสิทธิ์; คง mapping เดิมที่ยังอยู่, ซ่อนช่องที่ถอดออก, เพิ่ม mapping ว่างสำหรับพารามิเตอร์ใหม่. rawConfigs แสดงเฉพาะค่าที่บันทึกจริง. แบบคำขอทั่วไปอ่าน snapshot ของคำขอ ส่วน ADD_PARAMETER ระหว่าง WAITING_CONNECTION รวมการตั้งค่าเดิมของจุดด้วย. ' +
   deviceConfigFormNormalizationDescription;
 
 const nullableRef = (name: string): OpenApiObject => ({
@@ -3526,9 +3529,11 @@ const connectionRequestPaths: Record<string, OpenApiObject> = {
       successSchema: schemaRef('DeviceConfigFormDetailResponse'),
       description:
         'Permission: cems_wpms_requests:view. ถ้าไม่ส่ง stationId backend ใช้จุดแรกในคำขอ; DCON / Serial ASCII คืน type, protocol, values.slaveId และ rawConfigs.device[].settings ตาม protocol. ' +
+        'สำหรับ ADD_PARAMETER ระหว่าง WAITING_CONNECTION ระบบตรวจเจ้าของจุดก่อนโหลดค่าปัจจุบัน หากไม่ตรงตอบ 409 CONFLICT. parameterMappings คงช่องเดิมและเติมแถวว่างให้พารามิเตอร์ใหม่ ส่วน rawConfigs มีเฉพาะค่าที่บันทึกแล้ว เช่น เพิ่ม SO2 (ppm) จากเดิม 3 ช่อง จะเห็น 4 แถวและมีช่องที่บันทึกแล้ว 3 ช่องก่อนบันทึกครั้งแรก. ' +
         serialAndReadFunctionDescription +
         '. ' +
         deviceConfigFormNormalizationDescription,
+      extraResponses: { '409': { $ref: '#/components/responses/Conflict' } },
       parameters: [
         idPathParameter,
         stringQuery('stationId', 'เลือกจุดตรวจวัด; optional และยาวไม่เกิน 64', false, 64),
@@ -3547,10 +3552,11 @@ const connectionRequestPaths: Record<string, OpenApiObject> = {
         '. ' +
         deviceConfigWriteDescription,
       parameters: [idPathParameter],
-      requestBody: jsonRequestBody(
-        schemaRef('DeviceConnectionConfigRequest'),
-        dconConnectionExample,
-      ),
+      requestBody: jsonRequestBody(schemaRef('DeviceConnectionConfigRequest'), {
+        ...dconConnectionExample,
+        settings: { ...dconConnectionExample.settings, quantity: 4 },
+        channels: [{ dataType: 'SO2 (ppm)', addressId: 4, status: 'Normal' }],
+      }),
       successStatus: '201',
       extraResponses: {
         '400': deviceConfigBadRequestResponse,
