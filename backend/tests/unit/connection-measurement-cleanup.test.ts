@@ -33,7 +33,7 @@ function fixture() {
     loseCommitReply: false,
     failReceipt: false,
     missingStationColumn: '',
-    mismatchedStation: '',
+    blankStation: '',
     locks: [] as unknown[][],
     lockError: undefined as Error | undefined,
   };
@@ -86,13 +86,13 @@ function fixture() {
           h.operations.push(`lock:${table}`);
           expect(sql).toContain('WITH (TABLOCKX, HOLDLOCK)');
           if (sql.includes('mismatched_count')) {
-            expect(sql).toContain('UPPER(@stationId)');
-            expect(bindings[1]).toBe(table.slice(0, table.lastIndexOf('_data_')));
+            expect(sql).toContain("NULLIF(LTRIM(RTRIM([station_id])), N'') IS NULL");
+            expect(sql).not.toContain('UPPER(@stationId)');
           }
           return [
             {
               row_count: String(tables.get(table)?.length),
-              mismatched_count: table === h.mismatchedStation ? '1' : '0',
+              mismatched_count: table === h.blankStation ? '1' : '0',
             },
           ];
         }
@@ -164,10 +164,27 @@ describe('new point measurement cleanup', () => {
   );
 
   it.each(['NEW_CONNECTION', 'ADD_MEASUREMENT_POINT'] as const)(
-    'checks the last point before the first DELETE in %s',
+    'clears rows labelled with another code only in the requested tables for %s',
     async (requestType) => {
       const { h, run } = fixture();
-      h.mismatchedStation = 'S2002_data_test';
+      h.tables.set('S2001_data_real', ['S2001', 'S2002']);
+      await run({ requestType });
+      expect(h.tables.get('S2001_data_real')).toEqual([]);
+      expect(h.tables.get('S2002_data_real')).toEqual(['other-station-live']);
+      expect(h.receipts.get('S2001')?.results).toContainEqual({
+        tableName: 'S2001_data_real',
+        rowCount: 2,
+        skippedMissing: false,
+      });
+      expect(h.receipts.has('S2002')).toBe(false);
+    },
+  );
+
+  it.each(['NEW_CONNECTION', 'ADD_MEASUREMENT_POINT'] as const)(
+    'rejects a blank station in the last table before the first DELETE in %s',
+    async (requestType) => {
+      const { h, run } = fixture();
+      h.blankStation = 'S2002_data_test';
       await expect(
         run({ requestType, measurementPoints: [{ pointCode: 'S2001' }, { pointCode: 'S2002' }] }),
       ).rejects.toMatchObject({
@@ -181,7 +198,7 @@ describe('new point measurement cleanup', () => {
         requestId: 10,
         requestType,
         reason: 'station_mismatch',
-        tableName: h.mismatchedStation,
+        tableName: h.blankStation,
       });
     },
   );

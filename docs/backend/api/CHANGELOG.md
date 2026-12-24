@@ -1,5 +1,14 @@
 # API Breaking Changes
 
+<a id="new-point-mixed-station-cleanup"></a>
+
+## 2026-12-24 — อนุมัติจุดใหม่ได้เมื่อพบรหัสจุดอื่นในตารางทดสอบ
+
+- **Affected canonical docs** [การล้างค่าทดสอบของจุดใหม่](./menus/connection-requests/measurement-cleanup.md)
+- **Impact** สำหรับ `NEW_CONNECTION` และ `ADD_MEASUREMENT_POINT` รหัส `station_id` ต่างจุดที่ไม่ว่างเคยทำให้ระบบตอบ `503` ก่อนลบข้อมูล ขณะนี้ระบบล้างทุกแถวในตารางของจุดใหม่ที่ขอเชื่อมต่อ รวมถึงแถวต่างรหัส แล้วดำเนินการอนุมัติต่อ กติกา `ADD_PARAMETER` คงเดิม
+- **Migration** ใช้คำขอเดิมได้โดยไม่ต้องเปลี่ยน payload หากต้องเก็บแถวต่างรหัส ให้แยกเก็บก่อนอนุมัติหรือลองใหม่
+- **Breaking change:** yes
+
 <a id="add-parameter-device-preservation"></a>
 
 ## 2026-12-23 — เก็บการตั้งค่าเดิมเมื่อเพิ่มพารามิเตอร์
