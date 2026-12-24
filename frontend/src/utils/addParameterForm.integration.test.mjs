@@ -33,7 +33,7 @@ test('add-parameter form and payload preserve live groups without affecting othe
       enforce: 'pre',
       transform(code, id) {
         if (id.endsWith('/src/utils/connectionRequestPdf.js')) {
-          return `${code}\nexport { renderGeneralFactorySection, renderInstrumentTable, getRequestContext, getRequestedParametersDisplay };`
+          return `${code}\nexport { renderGeneralFactorySection, renderInstrumentTable, getRequestContext, getRequestedParametersDisplay, getExemptedRegulationClauseDisplay };`
         }
         if (id.endsWith('/src/pages/ConnectionRequestPage.jsx')) {
           code += '\nexport { formatApiErrorMessage, canShowRequestConnectionTest, getConnectionTestApiUrl, mapTestResultRows, formatDeviceConnectionTestError, buildDeviceConfigChannels, getTestResultParameterStatus, getDefaultConnectionForm, mapConnectionForms, buildConnectionSettings, getConnectionProtocolCode, ConnectionFormFields, connectionTypeOptions };'
@@ -84,6 +84,19 @@ test('add-parameter form and payload preserve live groups without affecting othe
         assert.ok(!html.includes('ฟังก์ชันการอ่านข้อมูล'))
         assert.equal(Object.hasOwn(buildConnectionSettings({ type, values: { ...values, readFunction: 'READ_INPUT' } }), 'readFunction'), false)
       }
+    })
+
+    await t.test('CEMS PDF 4.2.4 uses the entered clause only for the other option', async () => {
+      const { getExemptedRegulationClauseDisplay } = await server.ssrLoadModule('/src/utils/connectionRequestPdf.js')
+      const display = (clauses, other) => getExemptedRegulationClauseDisplay({
+        exemptedParameterRegulationClauses: clauses,
+        exemptedParameterRegulationClauseOther: other,
+      })
+      assert.equal(display('อื่นๆ', ' 11(3) '), '11(3)')
+      assert.equal(display(['4(1)', 'อื่นๆ'], '11(3)'), '4(1), 11(3)')
+      assert.equal(display('4(1)', '11(3)'), '4(1)')
+      assert.equal(display('อื่นๆ', ' '), 'อื่นๆ')
+      assert.equal(display(null, null), '-')
     })
 
     await t.test('whole-point extension maps to API status without synthetic parameters or stale instruments', async () => {

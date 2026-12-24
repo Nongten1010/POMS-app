@@ -86,6 +86,13 @@ function joinList(values, fallback = '-') {
   return normalizedValues.length ? normalizedValues.join(', ') : fallback
 }
 
+function getExemptedRegulationClauseDisplay(details) {
+  const clauses = details.exemptedParameterRegulationClauses
+  const other = details.exemptedParameterRegulationClauseOther?.trim()
+  const values = Array.isArray(clauses) ? clauses : [clauses]
+  return joinList(values.map((value) => value === 'อื่นๆ' && other ? other : value))
+}
+
 function removeRequestedParameterSpecialOptions(values) {
   return normalizeArrayValue(values).filter((value) => value !== requestedParametersExemptAllOption)
 }
@@ -2040,7 +2047,7 @@ async function renderCems(layout, request, context, options = {}) {
   layout.labelValue('4.2.1 เข้าข่ายต้องติดตั้ง CEMS ตามกฎหมาย : ', details.cemsInstallationRequiredOther ?? details.cemsInstallationRequiredBy, { indent: 30 })
   layout.labelValue('4.2.2 เข้าข่ายตามบัญชีแนบท้ายลำดับที่ : ', joinList(details.legalAnnexNo), { indent: 30 })
   layout.labelValue('4.2.3 พารามิเตอร์ที่เข้าข่าย : ', joinList(details.eligibleParameters ?? point.parameters), { indent: 30 })
-  layout.labelValue('4.2.4 พารามิเตอร์ที่ได้รับการยกเว้นตามประกาศฯ ข้อ : ', joinList(details.exemptedParameterRegulationClauses), { indent: 30 })
+  layout.labelValue('4.2.4 พารามิเตอร์ที่ได้รับการยกเว้นตามประกาศฯ ข้อ : ', getExemptedRegulationClauseDisplay(details), { indent: 30 })
   layout.labelValue('พารามิเตอร์ : ', joinList(details.exemptedParameters), { indent: 30 })
   layout.labelValue('4.2.5 พารามิเตอร์ที่เชื่อมต่อแล้ว : ', joinList(details.connectedParameters), { indent: 30 })
   layout.labelValue('4.2.6 พารามิเตอร์ที่ยังไม่เชื่อมต่อ : ', joinList(details.pendingParameters ?? point.parameters), { indent: 30 })
