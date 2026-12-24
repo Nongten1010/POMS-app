@@ -8,6 +8,8 @@ import { env } from '../../src/config/env';
 import { logger } from '../../src/config/logger';
 import { signTestAccessToken } from '../helpers/live-authorization-fixture';
 import { pdfFixture } from '../helpers/pdf-fixture';
+import { pngUploadFixture, storedZipFixture } from '../helpers/raster-upload-fixture';
+import { uploadDiagnosticName } from '../../src/shared/utils/upload-file-policy';
 
 describe('failed upload diagnostics', () => {
   beforeEach(() => {
@@ -47,7 +49,41 @@ describe('failed upload diagnostics', () => {
     }
   }
 
-  it('records metadata rejection without logging private filenames, tokens or fields', async () => {
+  it.each([
+    ['โรงงาน.CoM.png', 'image/png', pngUploadFixture(), 'fileName', '.com'],
+    ['photo.png', 'text/html', pngUploadFixture(), 'mimeType', 'text/html'],
+    [
+      'files.zip',
+      'application/zip',
+      storedZipFixture('private/path/run.js', Buffer.from('test')),
+      'archiveEntry',
+      '.js',
+    ],
+  ] as const)(
+    'identifies the blocked part of %s in both API and logs',
+    async (fileName, contentType, data, blockedSource, blockedToken) => {
+      const response = await request(createApp())
+        .post('/api/v1/cems-wpms-requests/document-images')
+        .set('Authorization', `Bearer ${accessToken()}`)
+        .attach('file', data, { filename: fileName, contentType });
+      const details = { fileName, blockedSource, blockedToken, reasonCode: 'BLOCKED_FILE_TYPE' };
+      expect(response.status).toBe(400);
+      expect(response.body.error).toMatchObject({ code: 'BAD_REQUEST', details });
+      expect(response.body.error.message).toContain(fileName);
+      expect(response.body.error.message).toContain(blockedToken);
+      expect(logger.warn).toHaveBeenCalledWith('upload.rejected', expect.objectContaining(details));
+      expect(JSON.stringify([response.body, jest.mocked(logger.warn).mock.calls])).not.toContain(
+        'private/path',
+      );
+    },
+  );
+
+  it('keeps diagnostic names bounded and strips paths, markup and line controls', () => {
+    expect(uploadDiagnosticName('C:\\private\\ภาพ\r\n<>\u202e.com.png')).toBe('ภาพ_____.com.png');
+    expect(uploadDiagnosticName('a'.repeat(2000))).toHaveLength(1024);
+  });
+
+  it('records the rejected name and first matching suffix without tokens or fields', async () => {
     const token = accessToken();
     const response = await request(createApp())
       .post('/api/v1/cems-wpms-requests/document-images?token=private-query-token')
@@ -70,6 +106,9 @@ describe('failed upload diagnostics', () => {
         method: 'POST',
         status: 400,
         reasonCode: 'BLOCKED_FILE_TYPE',
+        fileName: 'private-factory-owner.exe',
+        blockedSource: 'fileName',
+        blockedToken: '.exe',
         fileExtension: '.exe',
         fileSize: null,
         fileCount: 1,
@@ -83,7 +122,6 @@ describe('failed upload diagnostics', () => {
       'private-cookie',
       'private-factory-title',
       'private-file-contents',
-      'private-factory-owner',
     ]) {
       expect(captured).not.toContain(secret);
     }
@@ -108,6 +146,8 @@ describe('failed upload diagnostics', () => {
       'upload.rejected',
       expect.objectContaining({
         reasonCode: 'LIMIT_FILE_SIZE',
+        fileName: 'oversized-private-document.pdf',
+        blockedToken: null,
         fileExtension: '.pdf',
         declaredMimeType: 'application/pdf',
         declaredRequestBytes: expect.any(Number),
@@ -135,7 +175,10 @@ describe('failed upload diagnostics', () => {
       'upload.rejected',
       expect.objectContaining({ reasonCode: 'PDF_ACTIVE_CONTENT', fileSize: contents.length }),
     );
-    expect(JSON.stringify(jest.mocked(logger.warn).mock.calls)).not.toContain('private-document');
+    expect(logger.warn).toHaveBeenCalledWith(
+      'upload.rejected',
+      expect.objectContaining({ fileName: 'private-document.pdf', blockedToken: null }),
+    );
   });
 
   it('observes the custom factory upload error without changing its envelope', async () => {
@@ -175,9 +218,18 @@ describe('failed upload diagnostics', () => {
 
     expect(response.status).toBe(400);
     expect(response.body.error.code).toBe('VALIDATION_ERROR');
+    expect(response.body.error.details).toMatchObject({
+      file: response.body.error.message,
+      fileName: 'private-law.exe',
+      blockedToken: '.exe',
+    });
     expect(logger.warn).toHaveBeenCalledWith(
       'upload.rejected',
-      expect.objectContaining({ endpoint: '/api/v1/laws/:id', reasonCode: 'BLOCKED_FILE_TYPE' }),
+      expect.objectContaining({
+        endpoint: '/api/v1/laws/:id',
+        reasonCode: 'BLOCKED_FILE_TYPE',
+        blockedToken: '.exe',
+      }),
     );
     expect(JSON.stringify(jest.mocked(logger.warn).mock.calls)).not.toContain(
       'private-resource-id',
@@ -203,10 +255,17 @@ describe('failed upload diagnostics', () => {
 
     expect(response.status).toBe(400);
     expect(response.body.error.code).toBe('VALIDATION_ERROR');
+    expect(response.body.error.details).toMatchObject({
+      files: response.body.error.message,
+      fileName: 'private-faq.exe',
+      blockedToken: '.exe',
+    });
     expect(logger.warn).toHaveBeenCalledWith(
       'upload.rejected',
       expect.objectContaining({
         endpoint: '/api/v1/faqs',
+        fileName: 'private-faq.exe',
+        blockedToken: '.exe',
         reasonCode: 'BLOCKED_FILE_TYPE',
         fileExtension: null,
         fileCount: 2,
@@ -216,7 +275,7 @@ describe('failed upload diagnostics', () => {
         ],
       }),
     );
-    expect(JSON.stringify(jest.mocked(logger.warn).mock.calls)).not.toContain('private-faq');
+    expect(JSON.stringify(jest.mocked(logger.warn).mock.calls)).not.toContain('private-notes');
   });
 
   it('does not log successful uploads', async () => {

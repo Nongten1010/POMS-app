@@ -121,7 +121,7 @@ describe('POMS factory document image upload route', () => {
         success: false,
         error: {
           code: 'BAD_REQUEST',
-          message: 'Programs, scripts, macros and uninspectable archives are not allowed',
+          message: 'อัปโหลด “payload.exe” ไม่ได้ เพราะชื่อไฟล์มีส่วน “.exe” ที่ระบบไม่อนุญาต',
         },
       });
     });

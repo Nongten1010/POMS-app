@@ -7,7 +7,11 @@ import {
   eligibleOperatorAccessPaths,
   eligibleOperatorAccessSchemas,
 } from './eligible-operator-access.openapi';
-import { generalUploadPolicyDescription } from './upload-policy.openapi';
+import {
+  generalUploadPolicyDescription,
+  uploadBlockDetailsSchema,
+  uploadBlockExample,
+} from './upload-policy.openapi';
 import { menuBadgePaths, menuBadgeSchemas } from './menu-badges.openapi';
 import { generalInformationPaths, generalInformationSchemas } from './general-information.openapi';
 import { chatPaths, chatSchemas } from './chat.openapi';
@@ -8384,6 +8388,7 @@ const components: OpenApiObject = {
     ...baseSchemas,
     ...editRequestFormSchemas,
     ...eligibleOperatorAccessSchemas,
+    UploadBlockDetails: uploadBlockDetailsSchema,
     ErrorEnvelope: {
       ...baseErrorEnvelope,
       properties: {
@@ -8396,6 +8401,10 @@ const components: OpenApiObject = {
               type: 'object',
               additionalProperties: true,
               description: 'รายละเอียด validation หรือ error แยกราย field เมื่อมี',
+              anyOf: [
+                schemaRef('UploadBlockDetails'),
+                { type: 'object', additionalProperties: true },
+              ],
             },
           },
         },
@@ -8487,6 +8496,27 @@ for (const [uploadPath, method] of [
     operation.description = `${description}\n\n${generalUploadPolicyDescription}`;
   }
   operation['x-antivirus-enabled'] = false;
+  const responses = operation.responses as Record<string, OpenApiObject>;
+  const badRequest =
+    responses['400'].$ref === '#/components/responses/BadRequest'
+      ? (components.responses as Record<string, OpenApiObject>).BadRequest
+      : responses['400'];
+  const content = badRequest.content as Record<string, OpenApiObject>;
+  const { example, examples, ...media } = content['application/json'];
+  responses['400'] = {
+    ...badRequest,
+    content: {
+      ...content,
+      'application/json': {
+        ...media,
+        examples: {
+          ...(example ? { validation: { value: example } } : {}),
+          ...(examples as OpenApiObject),
+          blockedFileType: uploadBlockExample(uploadPath),
+        },
+      },
+    },
+  };
 }
 
 completeResponseContracts(paths, components.schemas as Record<string, OpenApiObject>);

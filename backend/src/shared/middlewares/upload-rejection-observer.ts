@@ -2,9 +2,10 @@ import path from 'node:path';
 import type { Request, RequestHandler, Response } from 'express';
 import type { FileFilterCallback } from 'multer';
 import { logger } from '../../config/logger';
-import { validateUploadFileMetadata } from '../utils/upload-file-policy';
+import { uploadDiagnosticName, validateUploadFileMetadata } from '../utils/upload-file-policy';
 
 interface FileMetadata {
+  fileName: string;
   fileExtension: string | null;
   declaredMimeType: string;
 }
@@ -14,6 +15,7 @@ interface UploadObservation {
   files: FileMetadata[];
   reasonCode: string;
   errorCode: string | null;
+  blocked?: { fileName: string; blockedSource: string; blockedToken: string };
   logged: boolean;
 }
 
@@ -91,7 +93,6 @@ const multerReasons = new Set([
 const messageReasons = new Map([
   ['Invalid uploaded file name', 'FILE_NAME_INVALID'],
   ['Uploaded file must have a valid extension', 'FILE_EXTENSION_INVALID'],
-  ['Programs, scripts, macros and uninspectable archives are not allowed', 'BLOCKED_FILE_TYPE'],
   [
     'Executable, legacy Office or uninspectable archive content is not allowed',
     'EXECUTABLE_OR_UNINSPECTABLE_CONTENT',
@@ -188,6 +189,7 @@ export function captureUploadFileMetadata(
     .toLowerCase();
   const mimeType = file.mimetype.toLowerCase();
   observation.files.push({
+    fileName: uploadDiagnosticName(file.originalname),
     fileExtension: extension ? (knownExtensions.has(extension) ? `.${extension}` : 'other') : null,
     declaredMimeType: knownMimeTypes.has(mimeType) ? mimeType : 'other',
   });
@@ -226,7 +228,25 @@ export function createUploadRejectionObserver(apiPrefix: string): RequestHandler
     res.json = function observeError(this: Response, body: unknown): Response {
       const error = record(record(body)?.error);
       if (this.statusCode >= 400 && error) {
-        observation.reasonCode = rejectionReason(error);
+        const details = record(error.details);
+        if (
+          details?.reasonCode === 'BLOCKED_FILE_TYPE' &&
+          typeof details.fileName === 'string' &&
+          observation.files.some((file) => file.fileName === details.fileName) &&
+          typeof details.blockedSource === 'string' &&
+          ['fileName', 'mimeType', 'archiveEntry'].includes(details.blockedSource) &&
+          typeof details.blockedToken === 'string' &&
+          /^[a-z0-9./+_-]{1,64}$/.test(details.blockedToken)
+        ) {
+          observation.reasonCode = details.reasonCode;
+          observation.blocked = {
+            fileName: details.fileName,
+            blockedSource: details.blockedSource,
+            blockedToken: details.blockedToken,
+          };
+        } else {
+          observation.reasonCode = rejectionReason(error);
+        }
         observation.errorCode =
           typeof error.code === 'string' && knownErrorCodes.has(error.code) ? error.code : 'OTHER';
       }
@@ -237,8 +257,10 @@ export function createUploadRejectionObserver(apiPrefix: string): RequestHandler
       if (observation.logged) return;
       observation.logged = true;
       const receivedFiles = req.file ? [req.file] : Array.isArray(req.files) ? req.files : [];
-      const files = observation.files.map((file, index) => ({
+      const files = observation.files.map(({ fileName, ...file }, index) => ({
         ...file,
+        // Do not retain names of unrelated FAQ attachments when the culprit is known.
+        ...(!observation.blocked || fileName === observation.blocked.fileName ? { fileName } : {}),
         fileSize: safeSize(receivedFiles[index]?.size),
       }));
       const singleFile = files.length === 1 ? files[0] : undefined;
@@ -250,6 +272,9 @@ export function createUploadRejectionObserver(apiPrefix: string): RequestHandler
           status,
           reasonCode: aborted ? 'REQUEST_ABORTED' : observation.reasonCode,
           errorCode: observation.errorCode,
+          fileName: observation.blocked?.fileName ?? singleFile?.fileName ?? null,
+          blockedSource: observation.blocked?.blockedSource ?? null,
+          blockedToken: observation.blocked?.blockedToken ?? null,
           fileExtension: singleFile?.fileExtension ?? null,
           declaredMimeType: singleFile?.declaredMimeType ?? null,
           fileSize: singleFile?.fileSize ?? null,

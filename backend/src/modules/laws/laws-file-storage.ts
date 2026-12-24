@@ -1,4 +1,8 @@
-import { uploadFileExtension, validateGeneralUpload } from '../../shared/utils/upload-file-policy';
+import {
+  BlockedUploadError,
+  uploadFileExtension,
+  validateGeneralUpload,
+} from '../../shared/utils/upload-file-policy';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -99,6 +103,7 @@ export async function validateLawFile(file: UploadedLawFile): Promise<string> {
   try {
     return await validateGeneralUpload(file, LAW_MAX_FILE_SIZE_BYTES);
   } catch (error) {
+    if (error instanceof BlockedUploadError) throw error.asValidationError('file');
     throw lawValidationError({
       file: error instanceof Error ? error.message : 'Invalid uploaded file',
     });

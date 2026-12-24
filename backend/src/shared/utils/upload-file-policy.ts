@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fromBuffer, type Entry, type ZipFile } from 'yauzl';
-import { BadRequestError } from '../errors/AppError';
+import { AppError, BadRequestError } from '../errors/AppError';
 import { validatePdfUpload } from './pdf-upload-policy';
 
 // This is a risk filter, not an antivirus verdict. Never execute uploaded content.
@@ -101,7 +101,57 @@ export function uploadFileExtension(originalName: string, mimeType: string): str
   return rasterImageExtensions[mimeType] ?? extension;
 }
 
-export function validateUploadFileMetadata(originalName: string, mimeType: string): string {
+// Some multipart routes still receive UTF-8 bytes decoded as Latin-1. Only repair
+// diagnostic text, never the value used by the policy or written to storage.
+export function uploadDiagnosticName(originalName: string): string {
+  let name = path.posix.basename(originalName.replace(/\\/g, '/'));
+  if (/^[\x00-\xff]+$/.test(name) && /[\x80-\xff]/.test(name)) {
+    const decoded = Buffer.from(name, 'latin1').toString('utf8');
+    if (!decoded.includes('\uFFFD')) name = decoded;
+  }
+  return Array.from(name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>"&]/gu, '_'))
+    .slice(0, 1024)
+    .join('');
+}
+
+type BlockedSource = 'fileName' | 'mimeType' | 'archiveEntry';
+
+export class BlockedUploadError extends BadRequestError {
+  declare readonly details: {
+    reasonCode: 'BLOCKED_FILE_TYPE';
+    fileName: string;
+    blockedSource: BlockedSource;
+    blockedToken: string;
+  };
+
+  constructor(originalName: string, blockedSource: BlockedSource, blockedToken: string) {
+    const fileName = uploadDiagnosticName(originalName);
+    const reason = {
+      fileName: `ชื่อไฟล์มีส่วน “${blockedToken}” ที่ระบบไม่อนุญาต`,
+      mimeType: `ชนิดไฟล์ที่ส่งมามีคำว่า “${blockedToken}” ที่ระบบไม่อนุญาต`,
+      archiveEntry: `ชื่อไฟล์ภายในมีส่วน “${blockedToken}” ที่ระบบไม่อนุญาต`,
+    }[blockedSource];
+    super(`อัปโหลด “${fileName}” ไม่ได้ เพราะ${reason}`, {
+      reasonCode: 'BLOCKED_FILE_TYPE',
+      fileName,
+      blockedSource,
+      blockedToken,
+    });
+  }
+
+  asValidationError(field: 'file' | 'files'): AppError {
+    return new AppError(this.message, 400, 'VALIDATION_ERROR', {
+      ...this.details,
+      [field]: this.message,
+    });
+  }
+}
+
+export function validateUploadFileMetadata(
+  originalName: string,
+  mimeType: string,
+  archiveName?: string,
+): string {
   const name = path.posix.basename(originalName.replace(/\\/g, '/'));
   if (!name || name.length > 1024 || /[\u0000-\u001f\u007f:]/.test(name) || /[. ]$/.test(name)) {
     throw new BadRequestError('Invalid uploaded file name');
@@ -110,23 +160,25 @@ export function validateUploadFileMetadata(originalName: string, mimeType: strin
   if (!/^\.[a-z0-9]{1,16}$/.test(extension)) {
     throw new BadRequestError('Uploaded file must have a valid extension');
   }
-  if (
-    name
-      .toLowerCase()
-      .split('.')
-      .slice(1)
-      .some(
-        (part) =>
-          blockedExtensions.has(part) &&
-          // PDF converters can preserve the source suffix; content inspection remains mandatory.
-          !(extension === '.pdf' && convertedPdfSourceExtensions.has(part)),
-      ) ||
-    blockedMime.test(mimeType)
-  ) {
-    throw new BadRequestError(
-      'Programs, scripts, macros and uninspectable archives are not allowed',
+  const blockedPart = name
+    .toLowerCase()
+    .split('.')
+    .slice(1)
+    .find(
+      (part) =>
+        blockedExtensions.has(part) &&
+        // PDF converters can preserve the source suffix; content inspection remains mandatory.
+        !(extension === '.pdf' && convertedPdfSourceExtensions.has(part)),
+    );
+  if (blockedPart) {
+    throw new BlockedUploadError(
+      archiveName ?? originalName,
+      archiveName ? 'archiveEntry' : 'fileName',
+      `.${blockedPart}`,
     );
   }
+  const mimeMatch = blockedMime.exec(mimeType);
+  if (mimeMatch) throw new BlockedUploadError(originalName, 'mimeType', mimeMatch[0].toLowerCase());
   return extension;
 }
 
@@ -148,7 +200,7 @@ export async function validateGeneralUpload(
   const extension = validateUploadFileMetadata(file.originalName, file.mimeType);
   const detectedMimeType = await inspectContent(file.buffer, extension);
   if (isZip(file.buffer)) {
-    await inspectZip(file.buffer, { entries: 0, bytes: 0 }, 0);
+    await inspectZip(file.buffer, { entries: 0, bytes: 0, archiveName: file.originalName }, 0);
   } else if (officeMimeTypes[extension] || extension === '.zip') {
     throw new BadRequestError('Uploaded file content does not match its declared type');
   }
@@ -228,6 +280,7 @@ function isZip(buffer: Buffer): boolean {
 }
 
 interface ZipBudget {
+  archiveName: string;
   entries: number;
   bytes: number;
 }
@@ -323,7 +376,7 @@ async function inspectZipEntry(
   }
   // Office package internals may have extensionless files; still reject dangerous suffixes.
   const extension = path.posix.extname(name);
-  if (extension) validateUploadFileMetadata(path.posix.basename(name), '');
+  if (extension) validateUploadFileMetadata(path.posix.basename(name), '', budget.archiveName);
   const contents = await new Promise<Buffer>((resolve, reject) => {
     zip.openReadStream(entry, (error, stream) => {
       if (error || !stream) {

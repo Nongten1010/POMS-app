@@ -420,7 +420,7 @@ describe('monitoring point form attachment upload route', () => {
 
       expect(response.status).toBe(400);
       expect(response.body.error.message).toBe(
-        'Programs, scripts, macros and uninspectable archives are not allowed',
+        'อัปโหลด “payload.exe” ไม่ได้ เพราะชื่อไฟล์มีส่วน “.exe” ที่ระบบไม่อนุญาต',
       );
     });
   });

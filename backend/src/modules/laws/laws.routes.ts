@@ -1,4 +1,7 @@
-import { validateUploadFileMetadata } from '../../shared/utils/upload-file-policy';
+import {
+  BlockedUploadError,
+  validateUploadFileMetadata,
+} from '../../shared/utils/upload-file-policy';
 import { captureUploadFileMetadata } from '../../shared/middlewares/upload-rejection-observer';
 import { Router } from 'express';
 import multer from 'multer';
@@ -24,6 +27,7 @@ const lawUpload = multer({
       validateUploadFileMetadata(file.originalname, file.mimetype);
       callback(null, true);
     } catch (error) {
+      if (error instanceof BlockedUploadError) return callback(error.asValidationError('file'));
       callback(
         lawValidationError({
           file: error instanceof Error ? error.message : 'Invalid uploaded file',

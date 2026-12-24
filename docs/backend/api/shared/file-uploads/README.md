@@ -71,7 +71,38 @@ curl --request POST \
 }
 ```
 
-รูปแบบ response และ error envelope ไม่เปลี่ยน: validation ใช้ `400 BAD_REQUEST` ใน upload ทั่วไป และ `400 VALIDATION_ERROR` พร้อม field details ในกฎหมาย/FAQ; multipart limits ใช้ `UPLOAD_ERROR` หรือ `FILE_UPLOAD_FAILED` ตามเมนู ดู [shared errors](../common-api/README.md)
+เมื่ออัปโหลดไม่ผ่าน API ใช้ `400 BAD_REQUEST` ใน upload ทั่วไป และ `400 VALIDATION_ERROR` พร้อมรายละเอียดรายฟิลด์ในกฎหมาย/FAQ ส่วน multipart limits ใช้ `UPLOAD_ERROR` หรือ `FILE_UPLOAD_FAILED` ตามเมนู ดู [shared errors](../common-api/README.md)
+
+## เมื่อชื่อไฟล์หรือชนิดไฟล์ติดกฎ
+
+แสดง `error.message` เป็นข้อความธรรมดาได้ทันที หากต้องการแยกสาเหตุให้ใช้ `error.details.reasonCode` แทนการเทียบข้อความ ตัวตรวจเลือกส่วนที่ติดกฎครั้งแรกจากซ้ายไปขวาหลังจุดในชื่อไฟล์ก่อนตรวจ MIME สำหรับกฎหมายและ FAQ ยังคงมีข้อความเดียวกันใน `details.file` และ `details.files` ตามลำดับ
+
+| ฟิลด์ใน `error.details` | ความหมายเมื่อถูกบล็อก |
+| --- | --- |
+| `reasonCode` | `BLOCKED_FILE_TYPE` เฉพาะเมื่อมีส่วนของชื่อหรือ MIME ตรงกับกฎ |
+| `fileName` | ชื่อไฟล์ที่ผู้ใช้แนบ ตัด path แทนอักขระควบคุม อักขระจัดรูปแบบ ตัวแบ่งบรรทัด และ `<`, `>`, `"`, `&` ด้วย `_` จำกัด 1,024 ตัวอักษร |
+| `blockedSource` | `fileName` พบในชื่อไฟล์ที่แนบ, `mimeType` พบในชนิดไฟล์ที่ส่งมา, `archiveEntry` พบในชื่อไฟล์ภายใน ZIP หรือเอกสารที่ใช้โครงสร้าง ZIP โดยไม่ส่ง path ภายใน |
+| `blockedToken` | ส่วนที่ตรงกฎเป็นตัวพิมพ์เล็ก รวมจุดสำหรับส่วนของชื่อ เช่น `.com` หรือคำใน MIME เช่น `text/html` |
+
+ตัวอย่างสมมติเมื่อส่งรูปชื่อ `โรงงาน.com.png` และ MIME เป็น `image/png` ได้ HTTP 400
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "BAD_REQUEST",
+    "message": "อัปโหลด “โรงงาน.com.png” ไม่ได้ เพราะชื่อไฟล์มีส่วน “.com” ที่ระบบไม่อนุญาต",
+    "details": {
+      "reasonCode": "BLOCKED_FILE_TYPE",
+      "fileName": "โรงงาน.com.png",
+      "blockedSource": "fileName",
+      "blockedToken": ".com"
+    }
+  }
+}
+```
+
+กรณีไฟล์เกินขนาด เนื้อหาไม่ตรงชนิด หรือสาเหตุอื่นที่ไม่มีคำตรงกฎ ให้ใช้ข้อความและรายละเอียดเดิมของแต่ละกรณี
 
 ## การตรวจ PDF
 
@@ -107,7 +138,7 @@ FAQ ใช้ `VALIDATION_ERROR` และ `details.files` ตามเดิม
 
 ## การตรวจสอบคำขอที่อัปโหลดไม่ผ่าน
 
-Backend บันทึก structured event `upload.rejected` เฉพาะคำขออัปโหลดที่ตอบสถานะตั้งแต่ `400` หรือถูกตัดก่อนตอบครบ ใช้ค้นใน app log ของ backend โดยเทียบเวลาและ endpoint ของเหตุการณ์ที่ผู้ใช้แจ้ง ไม่บันทึกเหตุการณ์นี้สำหรับคำขอที่สำเร็จ และไม่เปลี่ยน response หรือ error envelope ของ API.
+Backend บันทึก structured event `upload.rejected` เฉพาะคำขออัปโหลดที่ตอบสถานะตั้งแต่ `400` หรือถูกตัดก่อนตอบครบ ใช้ค้นใน app log ของ backend โดยเทียบเวลาและ endpoint ของเหตุการณ์ที่ผู้ใช้แจ้ง
 
 ครอบคลุมเฉพาะคำขอที่มาถึง backend; หาก IIS หรือ gateway ปฏิเสธก่อนส่งต่อ ต้องตรวจ log ของชั้นนั้นแยกต่างหาก.
 
@@ -119,10 +150,12 @@ Event นี้ใช้ระดับ `warn`; การเก็บ log ต้
 | `status` | HTTP status; เป็น `null` เมื่อคำขอถูกตัดก่อนส่งคำตอบครบ |
 | `reasonCode`, `errorCode` | เหตุผลจากชุดรหัสที่กำหนด เช่น `BLOCKED_FILE_TYPE`, `ACTIVE_WEB_CONTENT`, `FILE_TYPE_MISMATCH`, `PDF_ACTIVE_CONTENT`, `PDF_UNREADABLE`, `LIMIT_FILE_SIZE` หรือ `REQUEST_ABORTED`; กรณีจำแนกไม่ได้ใช้ `UPLOAD_REJECTED` |
 | `fileExtension`, `declaredMimeType` | นามสกุลและ MIME ที่รับจาก client หลังจำกัดรูปแบบ; MIME ที่ไม่รู้จักเป็น `other` ข้อมูลนี้เป็นชนิดที่ client แจ้ง ไม่ใช่ผลยืนยันชนิดเนื้อหา |
+| `fileName` | ชื่อที่ผ่านการจัดรูปแบบตามตารางด้านบนสำหรับคำขอไฟล์เดียวหรือไฟล์ที่ระบุได้ว่าติดกฎ หากยังไม่ได้รับชื่อหรือระบุไฟล์เดียวไม่ได้จะเป็น `null` |
+| `blockedToken`, `blockedSource` | ค่าเดียวกับที่ตอบใน `error.details` หรือ `null` เมื่อไม่มีคำตรงกฎ |
 | `fileSize`, `declaredRequestBytes` | ขนาดไฟล์เมื่อ Multer อ่านได้แล้ว และขนาดคำขอที่ client ประกาศผ่าน `Content-Length`; อาจเป็น `null` หากปฏิเสธก่อนอ่านไฟล์ครบ และไม่ใช้ค่าที่ประกาศแทนการตรวจขนาดจริง |
-| `fileCount`, `files` | จำนวนไฟล์ที่อ่าน metadata ได้และ metadata ที่จำกัดจำนวน; FAQ หลายไฟล์ใช้ `files` โดยไม่สรุปว่าไฟล์สุดท้ายเป็นไฟล์ที่ถูกปฏิเสธ |
+| `fileCount`, `files` | จำนวนไฟล์ที่อ่าน metadata ได้และรายการเมื่อมีหลายไฟล์ สูงสุด 10 ไฟล์ สำหรับ FAQ เมื่อรู้ว่าไฟล์ใดติดกฎจะละชื่ออื่น หากระบุไม่ได้จะมีชื่อในแต่ละรายการเพื่อให้ตรวจสอบต่อ |
 
-Log นี้ไม่เก็บชื่อไฟล์เต็ม, URL ไฟล์, storage path, เนื้อหาเอกสาร, multipart body, query, Authorization, cookie หรือข้อมูลระบุตัวบุคคล จึงใช้จำแนกเหตุผลปฏิเสธได้โดยไม่สร้างสำเนาเอกสารที่อัปโหลดไม่ผ่าน. ข้อมูลเริ่มมีหลังนำ backend รุ่นนี้ขึ้นใช้งาน; ใช้กู้เหตุผลหรือชนิดไฟล์ของคำขอเก่าที่ไม่เคยบันทึกไว้ไม่ได้.
+ชื่อไฟล์อาจมีข้อมูลส่วนบุคคล ให้จำกัดผู้เข้าถึง log และปิดบังชื่อก่อนแชร์ภายนอก เหตุการณ์นี้ไม่บันทึก URL ไฟล์, storage path, เนื้อหาเอกสาร, multipart body, query, Authorization หรือ cookie ชื่อและคำที่ตรงกฎมีเฉพาะเหตุการณ์หลังนำรุ่นนี้ขึ้นใช้งาน ไม่สามารถกู้ชื่อไฟล์ย้อนหลังจากเหตุการณ์เดิมได้
 
 ## สำหรับ Backend Maintainer
 

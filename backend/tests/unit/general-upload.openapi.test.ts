@@ -43,6 +43,42 @@ describe('general upload runtime contract', () => {
     const schemas = JSON.stringify(document.components.schemas);
     expect(operation.requestBody).toBeDefined();
     expect(operation.description).toContain('ยังไม่มี antivirus');
+    expect(operation.description).toContain('BLOCKED_FILE_TYPE');
+    expect(document.components.schemas.UploadBlockDetails.properties.blockedSource.enum).toEqual([
+      'fileName',
+      'mimeType',
+      'archiveEntry',
+    ]);
+    const field = endpoint.startsWith('/faqs')
+      ? 'files'
+      : endpoint.startsWith('/laws')
+        ? 'file'
+        : undefined;
+    expect(operation.responses).toMatchObject({
+      '400': {
+        content: {
+          'application/json': {
+            examples: {
+              blockedFileType: {
+                value: {
+                  success: false,
+                  error: {
+                    code: field ? 'VALIDATION_ERROR' : 'BAD_REQUEST',
+                    details: {
+                      fileName: 'โรงงาน.com.png',
+                      reasonCode: 'BLOCKED_FILE_TYPE',
+                      blockedToken: '.com',
+                      blockedSource: 'fileName',
+                      ...(field ? { [field]: expect.stringContaining('.com') } : {}),
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
     expect(operation.description).toContain('PDF ตรวจโครงสร้างออบเจ็กต์');
     expect(operation.description).toContain('PDF active content or embedded files are not allowed');
     expect(operation.description).toContain('Invalid, encrypted or unsupported PDF file');
