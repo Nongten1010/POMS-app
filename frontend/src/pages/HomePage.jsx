@@ -51,9 +51,8 @@ import measurementValueAbbreviationOptions from '../option/measurementValueAbbre
 import MinuteMeasurementsDialog from '../components/MinuteMeasurementsDialog'
 import { formatFactoryAddress } from '../utils/factoryAddress.mjs'
 import { getMeasurementHour } from '../utils/minuteMeasurements.mjs'
+import { loadLongdoMapScript } from '../utils/longdoMap'
 
-const longdoMapKey = import.meta.env.VITE_LONGDO_MAP_KEY ?? ''
-const longdoMapScriptId = 'longdo-map-script'
 const fallbackFactoryLogoBg = '#f3f4f6'
 
 const factoryTypes = [
@@ -682,34 +681,6 @@ function getFactoryIdentity(factory) {
 
 function isNotInPomsFactory(factory) {
   return factory?.pomsMembershipStatus === 'NOT_IN_POMS'
-}
-
-function loadLongdoMapScript() {
-  if (!longdoMapKey) {
-    return Promise.reject(new Error('missing-map-key'))
-  }
-
-  if (window.longdo) {
-    return Promise.resolve(window.longdo)
-  }
-
-  const existingScript = document.getElementById(longdoMapScriptId)
-  if (existingScript) {
-    return new Promise((resolve, reject) => {
-      existingScript.addEventListener('load', () => resolve(window.longdo), { once: true })
-      existingScript.addEventListener('error', reject, { once: true })
-    })
-  }
-
-  return new Promise((resolve, reject) => {
-    const script = document.createElement('script')
-    script.id = longdoMapScriptId
-    script.src = `https://api.longdo.com/map/?key=${encodeURIComponent(longdoMapKey)}`
-    script.async = true
-    script.onload = () => resolve(window.longdo)
-    script.onerror = reject
-    document.head.appendChild(script)
-  })
 }
 
 function HomePage({ accessToken = '', userType = '', permissions }) {
@@ -2090,7 +2061,7 @@ function FactoryMap({ factories, focusedFactory = null, canViewDetails = false, 
       })
       .catch(() => {
         if (!cancelled) {
-          setMapError('กรุณาตั้งค่า VITE_LONGDO_MAP_KEY เพื่อแสดง Longdo Map')
+          setMapError('ไม่สามารถโหลดแผนที่ได้ กรุณาตรวจสอบการเชื่อมต่อแล้วลองใหม่อีกครั้ง')
         }
       })
 
