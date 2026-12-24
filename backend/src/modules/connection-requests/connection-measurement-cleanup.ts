@@ -106,7 +106,7 @@ export async function clearNewConnectionMeasurements(
         tableResults.set(stationId, results);
         for (const interval of CONNECTION_CLEANUP_INTERVALS) {
           const tableName = `${stationId}_data_${interval}`;
-          const table = await lockStationTable(trx, schema, tableName, stationId);
+          const table = await lockStationTable(trx, schema, tableName, stationId, 'nonempty');
           if (!table) {
             results.push({ tableName, rowCount: 0, skippedMissing: true });
             continue;

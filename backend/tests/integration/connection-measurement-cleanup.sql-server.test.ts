@@ -614,7 +614,7 @@ sqlDescribe('measurement cleanup on an isolated SQL Server', () => {
   });
 
   it.each(['NEW_CONNECTION', 'ADD_MEASUREMENT_POINT'] as const)(
-    'stops %s before deleting either point when the final table contains another station',
+    'clears mixed rows in the requested table only for %s',
     async (requestType) => {
       const first = requestType === 'NEW_CONNECTION' ? 'S9701' : 'S9703';
       const last = requestType === 'NEW_CONNECTION' ? 'S9702' : 'S9704';
@@ -631,11 +631,7 @@ sqlDescribe('measurement cleanup on an isolated SQL Server', () => {
           { station_id: last, sample: 2 },
           { station_id: first, sample: 3 },
         ]);
-      const request = {
-        ...input(first),
-        requestType,
-        measurementPoints: [{ pointCode: first }, { pointCode: last }],
-      };
+      const request = { ...input(last), requestType };
       const rows = () =>
         Promise.all(
           tables.map((table) =>
@@ -649,25 +645,11 @@ sqlDescribe('measurement cleanup on an isolated SQL Server', () => {
           .whereIn('station_id', [first, last])
           .orderBy('station_id')
           .select('station_id', 'table_results_json');
-      const before = await rows();
-      await expect(
-        clearNewConnectionMeasurements(primary, request, database),
-      ).rejects.toMatchObject({
-        statusCode: 503,
-        code: 'MEASUREMENT_CLEANUP_FAILED',
-      });
-      expect(await rows()).toEqual(before);
-      expect(await receipts()).toEqual([]);
-      await database
-        .withSchema(schema)
-        .table(tables[1])
-        .where('sample', 3)
-        .update({ station_id: ' ' + last.toLowerCase() + ' ' });
       await clearNewConnectionMeasurements(primary, request, database);
-      expect(await rows()).toEqual([[], []]);
+      expect(await rows()).toEqual([[{ station_id: first, sample: 1 }], []]);
       const saved = await receipts();
-      expect(saved.map((row) => row.station_id)).toEqual([first, last]);
-      expect(JSON.parse(saved[1].table_results_json)).toContainEqual({
+      expect(saved.map((row) => row.station_id)).toEqual([last]);
+      expect(JSON.parse(saved[0].table_results_json)).toContainEqual({
         tableName: tables[1],
         rowCount: 2,
         skippedMissing: false,

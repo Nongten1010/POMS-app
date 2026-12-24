@@ -78,6 +78,7 @@ export async function lockStationTable(
   schema: string,
   tableName: string,
   stationId: string,
+  stationCheck: 'match' | 'nonempty' = 'match',
 ) {
   const columns: SourceColumn[] = await trx.raw(
     `SELECT c.name, c.is_nullable FROM sys.tables AS t
@@ -93,16 +94,22 @@ export async function lockStationTable(
 
   const qualified = `${cleanupSqlIdentifier(schema)}.${cleanupSqlIdentifier(tableName)}`;
   const station = cleanupSqlIdentifier(stationColumns[0].name);
-  // Count and verify ownership in one scan, holding the lock through all writes and receipts.
+  // Only full-table cleanup of a new point can accept another nonempty station code.
+  const invalidStation =
+    stationCheck === 'nonempty'
+      ? `NULLIF(LTRIM(RTRIM(${station})), N'') IS NULL`
+      : `${station} IS NULL OR UPPER(LTRIM(RTRIM(${station}))) COLLATE Latin1_General_100_BIN2 <> UPPER(@stationId)`;
+  const sql = `SELECT COUNT_BIG(*) AS row_count,
+        COUNT_BIG(CASE WHEN ${invalidStation} THEN 1 END) AS mismatched_count
+     FROM ${qualified} WITH (TABLOCKX, HOLDLOCK)`;
   // Bind the statement itself because quoted point codes can contain '?'.
-  const [result] = await trx.raw("EXEC sys.sp_executesql ?, N'@stationId nvarchar(64)', ?", [
-    `SELECT COUNT_BIG(*) AS row_count,
-        COUNT_BIG(CASE WHEN ${station} IS NULL
-          OR UPPER(LTRIM(RTRIM(${station}))) COLLATE Latin1_General_100_BIN2 <> UPPER(@stationId)
-          THEN 1 END) AS mismatched_count
-     FROM ${qualified} WITH (TABLOCKX, HOLDLOCK)`,
-    stationId.trim(),
-  ]);
+  const [result] =
+    stationCheck === 'nonempty'
+      ? await trx.raw('EXEC sys.sp_executesql ?', [sql])
+      : await trx.raw("EXEC sys.sp_executesql ?, N'@stationId nvarchar(64)', ?", [
+          sql,
+          stationId.trim(),
+        ]);
   const rowCount = Number(result?.row_count);
   if (result?.row_count == null || !Number.isSafeInteger(rowCount) || rowCount < 0)
     throw new CleanupCheckError('metadata_unavailable', tableName);
