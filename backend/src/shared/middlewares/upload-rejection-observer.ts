@@ -257,10 +257,14 @@ export function createUploadRejectionObserver(apiPrefix: string): RequestHandler
       if (observation.logged) return;
       observation.logged = true;
       const receivedFiles = req.file ? [req.file] : Array.isArray(req.files) ? req.files : [];
+      // Multer rejects the excess file before fileFilter sees it. Previously
+      // accepted names must not be attributed to that rejection.
+      const countExceeded = observation.reasonCode === 'LIMIT_FILE_COUNT';
       const files = observation.files.map(({ fileName, ...file }, index) => ({
         ...file,
-        // Do not retain names of unrelated FAQ attachments when the culprit is known.
-        ...(!observation.blocked || fileName === observation.blocked.fileName ? { fileName } : {}),
+        ...(!countExceeded && (!observation.blocked || fileName === observation.blocked.fileName)
+          ? { fileName }
+          : {}),
         fileSize: safeSize(receivedFiles[index]?.size),
       }));
       const singleFile = files.length === 1 ? files[0] : undefined;
